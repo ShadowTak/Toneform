@@ -53,6 +53,8 @@ const STREAMS: u32 = u32::from_be_bytes(*b"slay");
 const UID: u32 = u32::from_be_bytes(*b"uid ");
 const DEFAULT_OUTPUT: u32 = u32::from_be_bytes(*b"dOut");
 const DEFAULT_SYSTEM_OUTPUT: u32 = u32::from_be_bytes(*b"sOut");
+const TRANSPORT: u32 = u32::from_be_bytes(*b"tran");
+const VIRTUAL_TRANSPORT: u32 = u32::from_be_bytes(*b"virt");
 const DEFAULT_INPUT: u32 = u32::from_be_bytes(*b"dIn ");
 const MASTER_VOLUME: u32 = u32::from_be_bytes(*b"vmvc");
 const DEVICE_VOLUME: u32 = u32::from_be_bytes(*b"volm");
@@ -129,9 +131,15 @@ fn has_streams(id: u32, scope: u32) -> bool {
     if unsafe { AudioObjectGetPropertyData(id, &address, 0, ptr::null(), &mut size, data.as_mut_ptr().cast()) } != 0 { return false; }
     unsafe { *(data.as_ptr().cast::<u32>()) > 0 }
 }
+fn is_virtual_input(id: u32) -> bool {
+    let property = address(TRANSPORT, GLOBAL);
+    let mut size = 4;
+    let mut value = 0u32;
+    unsafe { AudioObjectGetPropertyData(id, &property, 0, ptr::null(), &mut size, (&mut value as *mut u32).cast()) == 0 && value == VIRTUAL_TRANSPORT }
+}
 fn audio_devices(scope: u32) -> Vec<AudioDevice> {
     device_ids().into_iter().filter_map(|id| {
-        if device_name(id, UID).as_deref() == Some(TONEFORM_UID) { return None; }
+        if device_name(id, UID).as_deref() == Some(TONEFORM_UID) || (scope == INPUT && is_virtual_input(id)) { return None; }
         let name = device_name(id, NAME)?;
         has_streams(id, scope).then_some(AudioDevice { id, name })
     }).collect()
@@ -241,7 +249,12 @@ impl ToneformApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         style(&cc.egui_ctx);
         let id = find_toneform().unwrap_or(0);
-        let default_input = property_u32(DEFAULT_INPUT);
+        let mut default_input = property_u32(DEFAULT_INPUT);
+        if default_input == id || is_virtual_input(default_input) {
+            if let Some(device) = audio_devices(INPUT).first() {
+                if set_default_input(device.id).is_ok() { default_input = device.id; }
+            }
+        }
         if default_input != 0 && default_input != id { if let Ok(mut saved) = PHYSICAL_INPUT.get_or_init(|| Mutex::new(default_input)).lock() { *saved = default_input; } }
         let outputs = audio_devices(OUTPUT).into_iter().filter(|d| d.id != id).collect::<Vec<_>>();
         let default = property_u32(DEFAULT_OUTPUT);
@@ -254,7 +267,7 @@ impl ToneformApp {
         if let Ok(mut saved) = PHYSICAL_OUTPUT.get_or_init(|| Mutex::new(selected_output)).lock() { *saved = selected_output; }
         if selected_output != 0 && selected_output != default { let _ = set_default_outputs(selected_output, selected_output); }
         let inputs = input_names();
-        let selected_input = inputs.iter().position(|name| name == &saved_settings.input_name).unwrap_or(0);
+        let selected_input = inputs.iter().position(|name| name == &saved_settings.input_name).or_else(|| device_name(default_input, NAME).and_then(|name| inputs.iter().position(|input| input == &name))).unwrap_or(0);
         let mut app = Self { outputs, inputs, selected_output, selected_input, gains: saved_settings.gains.map(|v| v.clamp(-18.0, 18.0)), mic_tone: saved_settings.mic_tone.map(|v| v.clamp(-9.0, 9.0)), key: saved_settings.key.min(11), major: saved_settings.major, master: saved_settings.master.clamp(-24.0, 6.0),
             eq_on: false, mic_on: false, rap_on: false, page: if saved_settings.microphone_page { Page::Microphone } else { Page::Equalizer },
             status: if id == 0 { "Toneform audio driver not found".into() } else if restored_route { "Recovered direct audio output from the previous session".into() } else { "Ready · enable System EQ to process Mac audio".into() },
@@ -337,7 +350,11 @@ impl ToneformApp {
         let output_id = self.selected_output;
         
         let start = move || {
-            let result = system_audio::start(toneform, output_id).map_err(|e| format!("Start EQ streams: {e}"))
+            let default_input = property_u32(DEFAULT_INPUT);
+            let result = if default_input == toneform || is_virtual_input(default_input) {
+                audio_devices(INPUT).first().ok_or_else(|| "No physical microphone found".to_string()).and_then(|device| set_default_input(device.id))
+            } else { Ok(()) };
+            let result = result.and_then(|()| system_audio::start(toneform, output_id)).map_err(|e| format!("Start EQ streams: {e}"))
                 .and_then(|()| set_default_outputs(toneform, toneform).map_err(|e| format!("Route Mac audio to Toneform: {e}")));
             if let Err(error) = result { system_audio::stop(); let restored_output = set_default_outputs(output_id, output_id); return match restored_output { Ok(()) => Err(error), Err(restore_error) => Err(format!("{error}; {restore_error}")) }; }
             result
@@ -668,7 +685,7 @@ impl ToneformApp {
             ui.add_space(18.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("MICROPHONE INPUT").size(9.0).strong().color(Color32::from_rgb(130, 159, 159)));
+                    ui.label(RichText::new("PHYSICAL MICROPHONE").size(9.0).strong().color(Color32::from_rgb(130, 159, 159)));
                     let selected = self.inputs.get(self.selected_input).map(String::as_str).unwrap_or("No microphone found");
                     egui::ComboBox::from_id_salt("input_device").selected_text(selected).width(245.0).show_ui(ui, |ui| {
                         for (index, input) in self.inputs.iter().enumerate() { if ui.selectable_label(index == self.selected_input, input).clicked() { self.selected_input = index; } }

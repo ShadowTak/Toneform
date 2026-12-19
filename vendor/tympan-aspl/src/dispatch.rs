@@ -346,7 +346,9 @@ fn device_property(
         // The device is always alive once the plug-in exposes it.
         S::DEVICE_IS_ALIVE => PropertyValue::U32(1),
         S::DEVICE_IS_RUNNING => PropertyValue::U32(u32::from(state.running)),
-        S::DEVICE_CAN_BE_DEFAULT | S::DEVICE_CAN_BE_DEFAULT_SYSTEM => PropertyValue::U32(1),
+        S::DEVICE_CAN_BE_DEFAULT | S::DEVICE_CAN_BE_DEFAULT_SYSTEM => {
+            PropertyValue::U32(u32::from(spec.uid() != "com.toneform.audio.driver.device" || address.scope != crate::property::PropertyScope::INPUT))
+        },
         S::DEVICE_IS_HIDDEN => PropertyValue::U32(0),
         S::DEVICE_PREFERRED_STEREO_CHANNELS => PropertyValue::ObjectList(vec![
             AudioObjectId::from_u32(1),
