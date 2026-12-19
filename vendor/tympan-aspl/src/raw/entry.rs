@@ -47,6 +47,21 @@ use crate::raw::platform;
 use crate::raw::runtime::DriverObject;
 use crate::realtime::RealtimeContext;
 
+// Only the Toneform app may read its system-audio loopback.
+#[cfg(target_os = "macos")]
+static TONEFORM_READERS: [std::sync::atomic::AtomicU32; 64] =
+    [const { std::sync::atomic::AtomicU32::new(0) }; 64];
+
+#[cfg(target_os = "macos")]
+fn is_toneform_device(object: &DriverObject) -> bool {
+    object.runtime().objects().spec().uid() == "com.toneform.audio.driver.device"
+}
+
+#[cfg(target_os = "macos")]
+fn toneform_reader_registered(client_id: u32) -> bool {
+    client_id != 0 && TONEFORM_READERS.iter().any(|slot| slot.load(std::sync::atomic::Ordering::Acquire) == client_id)
+}
+
 /// The largest IO cycle, in interleaved `f32` samples, that
 /// [`do_io_operation`] services without heap allocation.
 ///
@@ -522,7 +537,7 @@ pub unsafe extern "C" fn do_io_operation(
     driver: AudioServerPlugInDriverRef,
     _device_id: AudioObjectID,
     _stream_id: AudioObjectID,
-    _client_id: UInt32,
+    client_id: UInt32,
     operation_id: UInt32,
     io_buffer_frame_size: UInt32,
     io_cycle_info: *const AudioServerPlugInIOCycleInfo,
@@ -548,6 +563,12 @@ pub unsafe extern "C" fn do_io_operation(
         // The cycle is larger than the stack scratch buffer; decline
         // it rather than allocating on the realtime thread.
         return OsStatus::UNSPECIFIED.as_i32();
+    }
+
+    #[cfg(target_os = "macos")]
+    if operation == IoOperation::READ_INPUT && is_toneform_device(&object) && !toneform_reader_registered(client_id) {
+        unsafe { out_samples(io_main_buffer, sample_count) }.fill(0.0);
+        return OsStatus::OK.as_i32();
     }
 
     // WriteMix and ReadInput use separate positions on the device timeline.
@@ -666,33 +687,48 @@ pub unsafe extern "C" fn end_io_operation(
 pub unsafe extern "C" fn add_device_client(
     driver: AudioServerPlugInDriverRef,
     _device_id: AudioObjectID,
-    _client_info: *const crate::raw::abi::AudioServerPlugInClientInfo,
+    client_info: *const crate::raw::abi::AudioServerPlugInClientInfo,
 ) -> OSStatus {
-    // Safety: the HAL passes a live driver ref.
-    match unsafe { DriverObject::from_ref(driver) } {
-        Some(_) => OsStatus::OK.as_i32(),
-        None => OsStatus::BAD_OBJECT.as_i32(),
+    let Some(object) = (unsafe { DriverObject::from_ref(driver) }) else { return OsStatus::BAD_OBJECT.as_i32(); };
+    #[cfg(target_os = "macos")]
+    if is_toneform_device(&object) {
+        if let Some(info) = unsafe { client_info.as_ref() } {
+            if !info.mBundleID.is_null() && info.mClientID != 0 {
+                let expected = crate::raw::cf::create_string("local.toneform.audio");
+                if !expected.is_null() {
+                    let matches = unsafe { crate::raw::cf::strings_equal(info.mBundleID, expected) };
+                    unsafe { crate::raw::cf::release(expected) };
+                    if matches && !toneform_reader_registered(info.mClientID) {
+                        for slot in &TONEFORM_READERS {
+                            if slot.compare_exchange(0, info.mClientID, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Relaxed).is_ok() { break; }
+                        }
+                    }
+                }
+            }
+        }
     }
+    OsStatus::OK.as_i32()
 }
 
-/// `RemoveDeviceClient` — a process closed one of the plug-in's
-/// devices. The inverse of [`add_device_client`]; also a no-op
-/// while the framework keeps no per-client state.
+/// Remove an input authorization when its HAL client closes.
 ///
 /// # Safety
-///
-/// Called by the HAL across the C ABI. `driver` must be a live
-/// driver ref.
+/// The driver and client info must be valid HAL pointers.
 pub unsafe extern "C" fn remove_device_client(
     driver: AudioServerPlugInDriverRef,
     _device_id: AudioObjectID,
-    _client_info: *const crate::raw::abi::AudioServerPlugInClientInfo,
+    client_info: *const crate::raw::abi::AudioServerPlugInClientInfo,
 ) -> OSStatus {
-    // Safety: the HAL passes a live driver ref.
-    match unsafe { DriverObject::from_ref(driver) } {
-        Some(_) => OsStatus::OK.as_i32(),
-        None => OsStatus::BAD_OBJECT.as_i32(),
+    let Some(object) = (unsafe { DriverObject::from_ref(driver) }) else { return OsStatus::BAD_OBJECT.as_i32(); };
+    #[cfg(target_os = "macos")]
+    if is_toneform_device(&object) {
+        if let Some(info) = unsafe { client_info.as_ref() } {
+            for slot in &TONEFORM_READERS {
+                let _ = slot.compare_exchange(info.mClientID, 0, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
     }
+    OsStatus::OK.as_i32()
 }
 
 /// `HasProperty` — does `object_id` have the addressed property?

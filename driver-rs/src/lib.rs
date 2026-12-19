@@ -5,7 +5,7 @@ struct Toneform;
 impl Driver for Toneform {
     const NAME: &'static str = "Toneform";
     const MANUFACTURER: &'static str = "Toneform Audio";
-    const VERSION: &'static str = "1.0.2";
+    const VERSION: &'static str = "1.0.3";
 
     fn new() -> Self {
         Self
