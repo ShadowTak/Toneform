@@ -1,12 +1,12 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-cargo build --release
+cargo build --profile app-release -p toneform
 cargo build --release -p toneform-hal -p toneform-mic-hal
 bundle="target/Toneform.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp Toneform.icns "$bundle/Contents/Resources/Toneform.icns"
-cp target/release/toneform "$bundle/Contents/MacOS/Toneform"
+cp target/app-release/toneform "$bundle/Contents/MacOS/Toneform"
 cp Info.plist "$bundle/Contents/Info.plist"
 driver="$bundle/Contents/Resources/Toneform.driver"
 mkdir -p "$driver/Contents/MacOS"

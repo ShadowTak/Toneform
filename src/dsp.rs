@@ -114,8 +114,15 @@ impl VoiceTone {
                 self.filters[1][index].retune(self.rate, frequency, value);
                 self.gains[index] = gain;
             }
-            frame[0] = self.filters[0][index].run(frame[0]);
-            frame[1] = self.filters[1][index].run(frame[1]);
+            if f32::from_bits(gain) != 0.0 || self.filters.iter().any(|channel| channel[index].z1.abs() + channel[index].z2.abs() > 1e-8) {
+                frame[0] = self.filters[0][index].run(frame[0]);
+                frame[1] = self.filters[1][index].run(frame[1]);
+            } else {
+                self.filters[0][index].z1 = 0.0;
+                self.filters[0][index].z2 = 0.0;
+                self.filters[1][index].z1 = 0.0;
+                self.filters[1][index].z2 = 0.0;
+            }
         }
         for sample in &mut frame { *sample /= (1.0 + *sample * *sample).sqrt(); }
         frame
@@ -138,8 +145,15 @@ impl Equalizer {
                 self.filters[1][index].retune(self.rate, hz, value);
                 self.gains[index] = gain;
             }
-            frame[0] = self.filters[0][index].run(frame[0]);
-            frame[1] = self.filters[1][index].run(frame[1]);
+            if f32::from_bits(gain) != 0.0 || self.filters.iter().any(|channel| channel[index].z1.abs() + channel[index].z2.abs() > 1e-8) {
+                frame[0] = self.filters[0][index].run(frame[0]);
+                frame[1] = self.filters[1][index].run(frame[1]);
+            } else {
+                self.filters[0][index].z1 = 0.0;
+                self.filters[0][index].z2 = 0.0;
+                self.filters[1][index].z1 = 0.0;
+                self.filters[1][index].z2 = 0.0;
+            }
         }
         let detail_enabled = HIGH_DETAIL.load(Ordering::Relaxed);
         if detail_enabled || self.detail_mix >= 0.0001 {

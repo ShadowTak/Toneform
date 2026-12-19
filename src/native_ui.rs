@@ -593,14 +593,19 @@ impl eframe::App for ToneformApp {
                     self.status = "Could not initialize audio devices".into();
                     self.status_error = true;
                 }
-                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Empty) => {
+                    if self.startup_at.elapsed() > Duration::from_secs(8) {
+                        self.status = "CoreAudio is not responding. Restart Toneform after macOS audio recovers.".into();
+                        self.status_error = true;
+                    }
+                }
             }
         }
         self.poll_audio_task();
         self.poll_device_refresh();
         if self.startup_eq || self.startup_mic {
             let permission = mic_permission_status();
-            if self.startup_at.elapsed() > Duration::from_secs(30) {
+            if self.startup_devices.is_none() && self.startup_at.elapsed() > Duration::from_secs(30) {
                 self.startup_eq = false;
                 self.startup_mic = false;
             } else if !self.audio_controls_busy() {
@@ -642,7 +647,7 @@ impl eframe::App for ToneformApp {
         }
         let visible = ctx.input(|i| i.viewport().visible().unwrap_or(true) && !i.viewport().minimized.unwrap_or(false) && !i.viewport().occluded.unwrap_or(false));
         if visible { self.animate = ctx.input(|i| i.time as f32); }
-        ctx.request_repaint_after(std::time::Duration::from_millis(if visible || self.audio_controls_busy() || self.startup_eq || self.startup_mic { 33 } else { 1000 }));
+        ctx.request_repaint_after(std::time::Duration::from_millis(if visible { 33 } else if self.startup_devices.is_some() { 1000 } else if self.audio_controls_busy() || self.startup_eq || self.startup_mic { 100 } else { 1000 }));
         self.save_settings();
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
