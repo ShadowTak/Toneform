@@ -418,7 +418,7 @@ impl ToneformApp {
         if self.rap_on {
             system_audio::set_auto_tune(false);
             self.rap_on = false;
-            self.status = "Auto-Tune off · microphone monitor and voice EQ stay on".into(); self.status_error = false;
+            self.status = "Auto-Tune off · microphone processing and voice EQ stay on".into(); self.status_error = false;
             return;
         }
         
@@ -451,7 +451,7 @@ impl ToneformApp {
         if !enabled {
             system_audio::set_auto_tune(false);
             self.rap_on = false;
-            self.status = if self.mic_on { "Auto-Tune off · microphone monitor and voice EQ stay on" } else { "Auto-Tune is off" }.into();
+            self.status = if self.mic_on { "Auto-Tune off · microphone processing and voice EQ stay on" } else { "Auto-Tune is off" }.into();
             self.status_error = false;
             return;
         }
@@ -516,8 +516,7 @@ impl ToneformApp {
             _ => {}
         }
     }
-    fn apply_profile(&mut self, index: usize) {
-        let presets: [[f32; 10]; 12] = [
+        const PRESETS: [[f32; 10]; 12] = [
             [3.0, 3.0, 1.0, -1.0, -1.0, 1.5, 4.0, 5.0, 3.5, 1.5],
             [4.0, 3.0, 1.0, -1.0, -0.5, 1.0, 2.5, 3.0, 2.0, 1.0],
             [2.5, 2.0, 1.0, 0.0, -0.5, 1.0, 2.0, 2.5, 2.0, 1.5],
@@ -531,15 +530,17 @@ impl ToneformApp {
             [3., 4., 3., 1., 0., 1., 3., 4., 4., 3.],
             [2., 2., 0., -1., -2., -1., 0., 1., 3., 4.],
         ];
-        self.gains = presets[index]; self.publish_gains();
+    fn apply_profile(&mut self, index: usize) {
+        self.gains = Self::PRESETS[index]; self.publish_gains();
     }
     fn publish_sound_modes(&self) {
         dsp::HIGH_DETAIL.store(self.high_detail, Ordering::Relaxed);
         dsp::VIRTUAL_SURROUND.store(self.virtual_surround, Ordering::Relaxed);
     }
     fn publish_gains(&self) { for (slot, value) in dsp::GAINS.iter().zip(self.gains) { slot.store(value.to_bits(), Ordering::Relaxed); } }
+const VOICES:[[f32;3];4]=[[0.0, 0.0, 0.0], [3.5, 1.0, -1.0], [-2.0, 1.5, 3.0], [3.5, 0.5, 2.0]];
     fn apply_voice_profile(&mut self, index: usize) {
-        self.mic_tone = [[0.0, 0.0, 0.0], [3.5, 1.0, -1.0], [-2.0, 1.5, 3.0], [3.5, 0.5, 2.0]][index];
+        self.mic_tone = Self::VOICES[index];
         self.publish_mic_tone();
     }
     fn publish_mic_tone(&self) { for (slot, value) in dsp::MIC_GAINS.iter().zip(self.mic_tone) { slot.store(value.to_bits(), Ordering::Relaxed); } }
@@ -590,31 +591,38 @@ impl eframe::App for ToneformApp {
         if visible { self.animate = ctx.input(|i| i.time as f32); }
         ctx.request_repaint_after(std::time::Duration::from_millis(if visible { 33 } else { 1000 }));
         ui.painter().rect_filled(ui.max_rect(), 0.0, Color32::from_rgb(10, 12, 23));
-        egui::Frame::new().inner_margin(egui::Margin::same(20)).show(ui, |ui| {
-        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| ui.horizontal_top(|ui| {
-            let full_height = ui.available_height();
-            ui.allocate_ui_with_layout(Vec2::new(220.0, full_height), egui::Layout::top_down(egui::Align::Min), |ui| self.sidebar(ui));
-            ui.add_space(14.0);
-            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), full_height), egui::Layout::top_down(egui::Align::Min), |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(match self.page { Page::Equalizer => "Shape your sound", Page::Microphone => "Vocal studio" }).size(27.0).strong().color(Color32::from_rgb(237, 246, 240)));
-                        ui.label(RichText::new("Precision audio tools · running locally on your Mac").size(12.0).color(Color32::from_rgb(139, 158, 158)));
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new("Refresh devices").size(12.0)).fill(Color32::from_rgb(24, 43, 39)).stroke(Stroke::new(1.0, Color32::from_rgb(57, 101, 82)))).clicked() { self.refresh_devices(); }
-                    });
-                });
-                ui.add_space(20.0);
-                match self.page { Page::Equalizer => self.equalizer(ui), Page::Microphone => self.microphone(ui) }
-                ui.add_space(10.0);
-                self.status_bar(ui);
-                ui.add_space(24.0);
+        egui::Frame::new().inner_margin(20).show(ui, |ui| {
+            let eq = self.page == Page::Equalizer;
+            ui.horizontal(|ui| {
+                waveform_icon(ui, 40., self.animate);
+                ui.label(RichText::new("TONEFORM").strong().size(18.).extra_letter_spacing(2.));
+                ui.add_space(22.);
+                if key(ui,"Equalizer",eq,ICE,132.) {self.page=Page::Equalizer;}
+                if key(ui,"Microphone",!eq,PINK,132.) {self.page=Page::Microphone;}
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                    if key(ui,"Refresh devices",false,ICE,140.) {self.refresh_devices();}
                 });
             });
-        }));
+            ui.add_space(8.);
+            egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui,|ui|{
+                let eq=self.page==Page::Equalizer;
+                let accent=if eq {ICE} else {PINK};
+                ui.visuals_mut().selection.bg_fill=accent;
+                hero(ui,eq,self.animate);
+                ui.add_space(6.);
+                let w=ui.available_width()-246.;
+                ui.horizontal_top(|ui|{
+                    ui.allocate_ui_with_layout(Vec2::new(w,0.),egui::Layout::top_down(egui::Align::Min),|ui|{
+                        if eq { self.equalizer(ui); } else {self.microphone(ui);}
+                    });
+                    ui.vertical(|ui|{
+                        ui.set_width(236.);
+                        self.console(ui);
+                    });
+                });
+                self.status_bar(ui);
+                ui.add_space(12.);
+            });
         });
         self.save_settings();
     }
@@ -635,120 +643,120 @@ impl eframe::App for ToneformApp {
     }
 }
 impl ToneformApp {
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.set_min_width(220.0); ui.set_max_width(220.0);
-        ui.add_space(26.0);
-        ui.horizontal(|ui| {
-            waveform_icon(ui, 42.0, self.animate);
-            ui.vertical(|ui| { ui.label(RichText::new("TONEFORM").size(17.0).strong().extra_letter_spacing(1.8).color(Color32::from_rgb(235, 247, 239))); ui.label(RichText::new("AUDIO ENGINE").size(9.0).color(Color32::from_rgb(128, 159, 151))); });
-        });
-        ui.add_space(24.0);
-        ui.horizontal(|ui| { ui.label(if self.eq_on { "● EQ LIVE" } else { "○ EQ OFF" }); ui.label(if self.mic_on { "● MIC LIVE" } else { "○ MIC OFF" }); });
-        ui.add_space(16.0);
-        ui.label(RichText::new("WORKSPACE").size(10.0).strong().color(Color32::from_rgb(111, 135, 139)));
-        ui.add_space(10.0);
-        for (page, label, icon) in [(Page::Equalizer, "Equalizer", "EQ"), (Page::Microphone, "Microphone", "MIC")] {
-            let selected = self.page == page;
-            let fill = if selected { Color32::from_rgb(23, 53, 46) } else { Color32::TRANSPARENT };
-            if ui.add_sized([192.0, 46.0], egui::Button::new(RichText::new(format!("{icon}    {label}")).size(14.0).strong().color(if selected { Color32::from_rgb(223, 247, 230) } else { Color32::from_rgb(153, 174, 176) })).fill(fill).stroke(Stroke::new(1.0, if selected { Color32::from_rgb(63, 130, 103) } else { Color32::TRANSPARENT }))).clicked() { self.page = page; }
-            ui.add_space(5.0);
-        }
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            card(ui, |ui| {
-                ui.label(RichText::new("OUTPUT DEVICE").size(9.0).strong().color(Color32::from_rgb(130, 159, 159)));
+    fn console(&mut self,ui:&mut egui::Ui){
+        card(ui,|ui|{
+            heading(ui,"Master output");
+            caption(ui,"PLAYBACK DEVICE");
                 let selected_name = self.outputs.iter().find(|d| d.id == self.selected_output).map(|d| d.name.as_str()).unwrap_or("No output found");
                 let mut requested_output = None;
                 ui.add_enabled_ui(self.audio_task.is_none() && self.mic_task.is_none(), |ui| {
-                    egui::ComboBox::from_id_salt("output_device").selected_text(selected_name).width(174.0).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("output_device").selected_text(selected_name).width(196.).truncate().show_ui(ui, |ui| {
                         for device in &self.outputs { if ui.selectable_label(device.id == self.selected_output, &device.name).clicked() { requested_output = Some(device.id); } }
                     });
                 });
                 if let Some(id) = requested_output { self.select_output(id); }
                 ui.add_space(12.0);
-                ui.label(RichText::new("MASTER LEVEL").size(9.0).strong().color(Color32::from_rgb(130, 159, 159)));
+                caption(ui,"GAIN");
                 let previous_master = self.master;
                 let response = ui.add(egui::Slider::new(&mut self.master, -24.0..=6.0).suffix(" dB").show_value(true));
                 if response.changed() { if let Err(error) = set_output_gain(self.master, previous_master) { self.master = previous_master; self.status = error; self.status_error = true; } }
-            });
-            ui.add_space(16.0);
-            ui.label(RichText::new("RUST DSP  ·  LOW LATENCY").size(9.0).strong().color(Color32::from_rgb(102, 130, 129)));
-            ui.add_space(14.0);
+            if self.audio_task.is_some() || self.mic_task.is_some(){ui.small("Stop EQ and mic to switch outputs.");}
+        });
+        card(ui,|ui|{
+            heading(ui,"Signal levels");
+            for (name,on,c,a,b) in [
+                ("EQ",self.eq_on,ICE,system_audio::input_level_dbfs(),system_audio::output_level_dbfs()),
+                ("MIC",self.mic_on,PINK,system_audio::mic_input_level_dbfs(),system_audio::mic_output_level_dbfs())] {
+                ui.horizontal(|ui|{
+                    ui.label(RichText::new(name).strong().color(c));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                        ui.label(if on {"LIVE"} else {"OFF"});
+                        status_pip_color(ui,if on {c}else{DIM});
+                    });
+                });
+                meter(ui,"Input",a,on,c);
+                meter(ui,"Output",b,on,c);
+                ui.add_space(4.);
+            }
         });
     }
-    fn equalizer(&mut self, ui: &mut egui::Ui) {
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| { ui.label(RichText::new("System equalizer").size(18.0).strong().color(Color32::from_rgb(237, 246, 240))); ui.label(RichText::new("10-band parametric filters · applied to Mac output in real time").size(11.0).color(Color32::from_rgb(142, 160, 159))); });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = if self.eq_on { "EQ ON" } else { "EQ OFF" };
-                    if ui.add_enabled_ui(!self.audio_controls_busy(), |ui| ui.add_sized([110.0, 38.0], egui::Button::new(RichText::new(label).strong()).fill(if self.eq_on { Color32::from_rgb(41, 111, 81) } else { Color32::from_rgb(31, 42, 47) }).stroke(Stroke::new(1.0, Color32::from_rgb(73, 126, 101))))).inner.clicked() { self.toggle_eq(); }
+    fn equalizer(&mut self,ui:&mut egui::Ui){
+        card(ui,|ui|{
+            ui.horizontal_wrapped(|ui|{
+                ui.add_enabled_ui(!self.audio_controls_busy(),|ui|{
+                    if key(ui,if self.eq_on {"EQ ON"}else{"EQ OFF"},self.eq_on,ICE,108.){self.toggle_eq();}
+                });
+                let detail=key(ui,"High Detail",self.high_detail,ICE,125.);
+                let surround=key(ui,"Virtual 7.1",self.virtual_surround,ICE,125.);
+                if detail || surround {
+                    self.high_detail ^= detail;
+                    self.virtual_surround ^= surround;
+                    self.publish_sound_modes();
+                    if !self.eq_on && !self.audio_controls_busy() && (self.high_detail || self.virtual_surround){self.toggle_eq();}
+                }
+            });
+            ui.add_space(4.);
+            caption(ui,"PRESETS");
+            let n=if ui.available_width()>615. {6} else {4};
+            for row in 0..12/n {
+                ui.columns(n,|cols|{
+                    for (j,col) in cols.iter_mut().enumerate(){
+                        let i=row*n+j;
+                        if key(col,EQ_PRESETS[i],self.gains==Self::PRESETS[i],ICE,col.available_width()){self.apply_profile(i);}
+                    }
+                });
+            }
+        });
+        card(ui,|ui|{
+            ui.horizontal(|ui|{
+                heading(ui,"Frequency bands");
+                caption(ui,"Hz   /   dB");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                    if key(ui,"Reset",false,ICE,78.){self.apply_profile(6);}
                 });
             });
-            ui.add_space(12.0);
-            ui.horizontal_wrapped(|ui| {
-                let detail = ui.toggle_value(&mut self.high_detail, "High Detail");
-                let surround = ui.toggle_value(&mut self.virtual_surround, "Virtual 7.1");
-                if detail.changed() || surround.changed() {
-                    self.publish_sound_modes();
-                    if !self.eq_on && !self.audio_controls_busy() && (self.high_detail || self.virtual_surround) { self.toggle_eq(); }
+            let (r,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),64.),egui::Sense::hover());
+            let step=(r.width()+ui.spacing().item_spacing.x)/10.;
+            let mut prev=None;
+            for (i,g) in self.gains.iter().enumerate(){
+                let value=ui.ctx().animate_value_with_time(ui.scope_id().with(("band",i)),*g,0.16);
+                let p=egui::pos2(r.left()+step*(i as f32+0.5)-ui.spacing().item_spacing.x/2.,r.center().y-value*1.5);
+                let c=ICE.lerp_to_gamma(VIOLET,i as f32/9.);
+                ui.painter().vline(p.x,r.y_range(),Stroke::new(1.,EDGE));
+                if let Some(last)=prev {
+                    for (width,color) in [(8.,c.gamma_multiply(0.11)),(2.,c)]{
+                        ui.painter().line_segment([last,p],Stroke::new(width,color));
+                    }
                 }
-            });
-            ui.label(RichText::new("High Detail: presence and air · Virtual 7.1: stereo-derived surround for headphones").size(11.0).color(Color32::from_rgb(142, 160, 159)));
-            ui.add_space(12.0);
-            ui.horizontal_wrapped(|ui| {
-                for (index, label) in EQ_PRESETS.into_iter().enumerate() {
-                    if ui.add(egui::Button::new(label).fill(Color32::from_rgb(24, 39, 43)).stroke(Stroke::new(1.0, Color32::from_rgb(47, 66, 68)))).clicked() { self.apply_profile(index); }
-                }
-            });
-            ui.add_space(8.0);
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 74.0), egui::Sense::hover());
-            ui.painter().rect_filled(rect, 12.0, Color32::from_rgb(12, 18, 31));
-            let points: Vec<_> = self.gains.iter().enumerate().map(|(i, gain)| {
-                let y = ui.ctx().animate_value_with_time(ui.scope_id().with(("eq_curve", i)), *gain, 0.25);
-                egui::pos2(rect.left() + 10.0 + (rect.width()-20.0)*i as f32/9.0, rect.center().y-y*1.7)
-            }).collect();
-            ui.painter().line_segment([rect.left_center(),rect.right_center()], Stroke::new(1.0,Color32::from_rgb(48,55,75)));
-            ui.painter().add(egui::Shape::line(points.clone(), Stroke::new(6.0,Color32::from_rgba_unmultiplied(159,139,255,35))));
-            ui.painter().add(egui::Shape::line(points, Stroke::new(2.5,Color32::from_rgb(174,155,255))));
-            ui.separator();
-            ui.add_space(12.0);
-            let bands = ["32","64","125","250","500","1k","2k","4k","8k","16k"];
-            ui.columns(10, |columns| {
-                for (index, column) in columns.iter_mut().enumerate() {
-                    column.vertical_centered(|ui| {
-                        ui.label(RichText::new(format!("{:+.0}", self.gains[index])).size(10.0).color(Color32::from_rgb(191, 218, 203)));
-                        let response = ui.add_sized([30.0, 138.0], egui::Slider::new(&mut self.gains[index], -18.0..=18.0).vertical().show_value(false));
-                        if response.changed() { self.publish_gains(); }
-                        ui.label(RichText::new(bands[index]).size(9.0).color(Color32::from_rgb(132, 153, 157)));
-                    });
-                }
-            });
-            ui.add_space(12.0);
-            if self.eq_on { signal_meter(ui, "SYSTEM INPUT", system_audio::input_level_dbfs()); }
-            output_meter(ui, self.eq_on || self.rap_on);
-            ui.label(RichText::new("Changes are applied to the Toneform output stream. Turn off EQ to restore direct playback.").size(10.0).color(Color32::from_rgb(132, 153, 157)));
-        });
-        ui.add_space(15.0);
-        card(ui, |ui| {
-            ui.horizontal(|ui| { ui.label(RichText::new("Signal path").size(15.0).strong().color(Color32::from_rgb(234, 244, 237))); ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { status_pip(ui, self.eq_on); }); });
-            ui.add_space(8.0);
-            signal_path(ui, self.eq_on);
+                ui.painter().circle_filled(p,4.,c);
+                prev=Some(p);
+            }
+            faders(ui,&mut self.gains,["32","64","125","250","500","1k","2k","4k","8k","16k"],18.,ICE,116.).then(||self.publish_gains());
         });
     }
-    fn microphone(&mut self, ui: &mut egui::Ui) {
-        card(ui, |ui| {
-            ui.label(RichText::new("Rap vocal auto-tune").size(20.0).strong().color(Color32::from_rgb(237, 246, 240)));
-            ui.label(RichText::new("Hard pitch correction in the selected key, sent live to Toneform Microphone.").size(11.0).color(Color32::from_rgb(142, 160, 159)));
-            ui.add_space(18.0);
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("PHYSICAL MICROPHONE").size(9.0).strong().color(Color32::from_rgb(130, 159, 159)));
+    fn microphone(&mut self,ui:&mut egui::Ui){
+        card(ui,|ui|{
+            ui.horizontal(|ui|{
+                ui.add_enabled_ui(!self.audio_controls_busy(),|ui|{
+                    if key(ui,if self.mic_on {"MIC ON"}else{"MIC OFF"},self.mic_on,PINK,108.){self.toggle_mic();}
+                });
+                ui.add_enabled_ui(!self.mic_on && !self.audio_controls_busy(),|ui|{
                     let selected = self.inputs.get(self.selected_input).map(String::as_str).unwrap_or("No microphone found");
-                    egui::ComboBox::from_id_salt("input_device").selected_text(selected).width(245.0).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("input_device").selected_text(selected).width(245.).truncate().show_ui(ui, |ui| {
                         for (index, input) in self.inputs.iter().enumerate() { if ui.selectable_label(index == self.selected_input, input).clicked() { self.selected_input = index; } }
                     });
                 });
-                ui.add_space(20.0);
+            });
+            ui.small("Choose Toneform Microphone in your call app. Stop MIC to change the source.");
+            ui.separator();
+            ui.horizontal_wrapped(|ui|{
+                heading(ui,"Auto-Tune");
+                ui.add_enabled_ui(!self.audio_controls_busy(),|ui|{
+                    if key(ui,"ON",self.rap_on,PINK,66.){self.set_auto_tune(true);}
+                    if key(ui,"OFF",!self.rap_on,PINK,66.){self.set_auto_tune(false);}
+                });
+            });
+            ui.horizontal(|ui|{
                 ui.vertical(|ui| {
                     ui.label(RichText::new("KEY").size(9.0).strong().color(Color32::from_rgb(130, 159, 159)));
                     egui::ComboBox::from_id_salt("key").selected_text(note_name(self.key)).show_ui(ui, |ui| { for key in 0..12 { ui.selectable_value(&mut self.key, key, note_name(key)); } });
@@ -759,43 +767,17 @@ impl ToneformApp {
                     egui::ComboBox::from_id_salt("scale").selected_text(if self.major { "Major" } else { "Natural minor" }).show_ui(ui, |ui| { ui.selectable_value(&mut self.major, false, "Natural minor"); ui.selectable_value(&mut self.major, true, "Major"); });
                 });
             });
-            ui.add_space(20.0);
-            ui.label(RichText::new("VOICE TONE").size(9.0).strong().color(Color32::from_rgb(130, 159, 159)));
-            ui.horizontal_wrapped(|ui| {
-                for (index, label) in ["Neutral", "Warm", "Clear", "Handsome"].into_iter().enumerate() {
-                    if ui.add(egui::Button::new(label).fill(Color32::from_rgb(24, 39, 43)).stroke(Stroke::new(1.0, Color32::from_rgb(47, 66, 68)))).clicked() { self.apply_voice_profile(index); }
-                }
-            });
-            ui.columns(3, |columns| {
-                for (index, (column, label)) in columns.iter_mut().zip(["LOW", "MID", "HIGH"]).enumerate() {
-                    column.vertical_centered(|ui| {
-                        ui.label(RichText::new(format!("{label}  {:+.1} dB", self.mic_tone[index])).size(10.0).color(Color32::from_rgb(191, 218, 203)));
-                        let response = ui.add(egui::Slider::new(&mut self.mic_tone[index], -9.0..=9.0).show_value(false));
-                        if response.changed() { self.publish_mic_tone(); }
-                    });
-                }
-            });
-            ui.add_space(24.0);
-            ui.horizontal_wrapped(|ui| {
-                let monitor = if self.mic_on { "STOP MIC PROCESSING" } else { "START MIC PROCESSING" };
-                if ui.add_enabled(!self.audio_controls_busy(), egui::Button::new(RichText::new(monitor).size(12.0).strong()).min_size(Vec2::new(190.0, 44.0))).clicked() { self.toggle_mic(); }
-                let on = ui.add_enabled(!self.audio_controls_busy() && !self.rap_on, egui::Button::new(RichText::new("AUTO-TUNE ON").size(11.0).strong().color(Color32::from_rgb(21, 38, 29))).fill(Color32::from_rgb(179, 229, 155)).stroke(Stroke::new(1.0, Color32::from_rgb(213, 246, 186))).min_size(Vec2::new(128.0, 44.0)));
-                if on.clicked() { self.set_auto_tune(true); }
-                let off = ui.add_enabled(!self.audio_controls_busy() && self.rap_on, egui::Button::new(RichText::new("AUTO-TUNE OFF").size(11.0).strong()).fill(Color32::from_rgb(31, 42, 47)).stroke(Stroke::new(1.0, Color32::from_rgb(73, 126, 101))).min_size(Vec2::new(128.0, 44.0)));
-                if off.clicked() { self.set_auto_tune(false); }
-            });
-            ui.add_space(16.0);
-            if self.mic_on || self.rap_on { signal_meter(ui, "MIC INPUT", system_audio::mic_input_level_dbfs()); }
-            if self.mic_on { signal_meter(ui, "VIRTUAL MIC OUTPUT", system_audio::mic_output_level_dbfs()); }
-            ui.label(RichText::new("Auto-Tune switches independently; LOW / MID / HIGH voice EQ stays active either way").size(10.0).color(Color32::from_rgb(168, 189, 172)));
         });
-        ui.add_space(15.0);
-        card(ui, |ui| {
-            ui.label(RichText::new("Input & output").size(15.0).strong().color(Color32::from_rgb(234, 244, 237)));
-            ui.add_space(8.0);
-            signal_path(ui, self.mic_on || self.rap_on);
-            ui.add_space(12.0);
-            ui.label(RichText::new("AUTO-TUNE OFF keeps microphone monitoring and LOW / MID / HIGH voice EQ active. Select Toneform Microphone in your call app.").size(10.0).color(Color32::from_rgb(132, 153, 157)));
+        card(ui,|ui|{
+            heading(ui,"Voice tone");
+            ui.columns(4,|cols|{
+                for (i,label) in ["Neutral","Warm","Clear","Handsome"].into_iter().enumerate(){
+                    let w=cols[i].available_width();
+                    if key(&mut cols[i],label,self.mic_tone==Self::VOICES[i],PINK,w){self.apply_voice_profile(i);}
+                }
+            });
+            if faders(ui,&mut self.mic_tone,["LOW","MID","HIGH"],9.,PINK,144.){self.publish_mic_tone();}
+            ui.small("Voice tone stays active with Auto-Tune off.");
         });
     }
     fn status_bar(&self, ui: &mut egui::Ui) {
@@ -805,39 +787,88 @@ impl ToneformApp {
 }
 
 fn card(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(Color32::from_rgb(22, 24, 40)).stroke(Stroke::new(1.0, Color32::from_rgb(55, 55, 86))).corner_radius(15.0).inner_margin(18.0).show(ui, body);
+    egui::Frame::new().fill(Color32::from_rgb(19,23,39)).stroke(Stroke::new(1.0, EDGE)).corner_radius(15.0).inner_margin(18.0).show(ui, body);
 }
-fn status_pip(ui: &mut egui::Ui, active: bool) { status_pip_color(ui, if active { Color32::from_rgb(117, 227, 164) } else { Color32::from_rgb(126, 145, 149) }); }
 fn status_pip_color(ui: &mut egui::Ui, color: Color32) { let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover()); ui.painter().circle_filled(rect.center(), 3.5, color); }
 fn waveform_icon(ui: &mut egui::Ui, size: f32, phase: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 12.0, Color32::from_rgb(183, 231, 156));
+    ui.painter().rect_filled(rect, 12.0, ICE);
     for (i, height) in [9.0f32, 17.0, 25.0, 17.0, 9.0].into_iter().enumerate() {
         let x = rect.left() + size * (0.27 + i as f32 * 0.115); let y = rect.center().y;
         let height = height * (0.82 + 0.18 * (phase * 2.1 + i as f32 * 0.7).sin());
-        ui.painter().line_segment([egui::pos2(x,y-height/2.0),egui::pos2(x,y+height/2.0)], Stroke::new(2.2, Color32::from_rgb(34,77,57)));
+        ui.painter().line_segment([egui::pos2(x,y-height/2.0),egui::pos2(x,y+height/2.0)], Stroke::new(2.2, Color32::BLACK));
     }
 }
-fn signal_path(ui: &mut egui::Ui, active: bool) {
-    let labels = if active { ["Mac / Microphone", "Toneform Rust DSP", "Headphones"] } else { ["Mac / Microphone", "Toneform", "Headphones"] };
-    ui.horizontal(|ui| {
-        for (index, label) in labels.into_iter().enumerate() {
-            egui::Frame::new().fill(Color32::from_rgb(23, 38, 42)).stroke(Stroke::new(1.0, Color32::from_rgb(44, 70, 68))).corner_radius(9.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| { ui.label(RichText::new(label).size(11.0).strong().color(Color32::from_rgb(207, 224, 212))); });
-            if index < 2 { ui.label(RichText::new(">").size(15.0).strong().color(Color32::from_rgb(126, 199, 151))); }
+const ICE:Color32=Color32::from_rgb(90,231,255);
+const PINK:Color32=Color32::from_rgb(255,139,211);
+const VIOLET:Color32=Color32::from_rgb(170,135,255);
+const EDGE:Color32=Color32::from_rgb(49,56,81);
+const DIM:Color32=Color32::from_rgb(164,176,207);
+fn heading(ui:&mut egui::Ui,s:&str){ui.label(RichText::new(s).strong().size(17.));}
+fn caption(ui:&mut egui::Ui,s:&str){ui.label(RichText::new(s).color(DIM).size(10.).extra_letter_spacing(1.));}
+fn key(ui:&mut egui::Ui,s:&str,on:bool,c:Color32,w:f32)->bool{
+    let r=ui.add_sized([w,34.],egui::Button::new(RichText::new(s).color(Color32::TRANSPARENT)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover=ui.ctx().animate_bool_with_time(r.id.with("hover"),r.hovered()||r.has_focus(),0.14);
+    let press=ui.ctx().animate_bool_with_time(r.id.with("press"),r.is_pointer_button_down_on()||r.clicked(),0.08);
+    let active=ui.ctx().animate_bool_with_time(r.id.with("lit"),on,0.17);
+    let rect=r.rect.shrink(press*2.).translate(egui::vec2(0.,-hover));
+    let p=ui.painter();
+    let glow=0.09*active+0.14*hover;
+    p.rect_filled(rect.expand(3.),12.,c.gamma_multiply(glow));
+    let bg=Color32::from_rgb(31,37,58).lerp_to_gamma(c,active.max(hover*0.18));
+    p.rect_filled(rect,9.,bg);
+    p.rect_stroke(rect,9.,Stroke::new(1.,EDGE.lerp_to_gamma(c,hover.max(active))),egui::StrokeKind::Inside);
+    p.text(rect.center(),egui::Align2::CENTER_CENTER,s,egui::FontId::proportional(13.-press),Color32::WHITE.lerp_to_gamma(Color32::from_rgb(9,14,31),active));
+    r.clicked()
+}
+fn hero(ui:&mut egui::Ui,eq:bool,t:f32){
+    let (r,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),108.),egui::Sense::hover());
+    let p=ui.painter();
+    let mix=ui.ctx().animate_bool_with_time(ui.scope_id().with("mode"),eq,0.32);
+    let c=PINK.lerp_to_gamma(ICE,mix);
+    p.rect_filled(r,18.,Color32::from_rgb(25,26,53));
+    for j in 0..32 {
+        let f=j as f32/31.;
+        let line=(0..=100).map(|i|{
+            let x=i as f32/100.;
+            let a=x*11.+t*0.86+f*3.;
+            let y=(a.sin()*30.+(x*17.-t+f*4.).sin()*16.)*(x*std::f32::consts::PI).sin();
+            egui::pos2(r.left()+r.width()*(0.31+0.68*x),r.center().y+y)
+        }).collect();
+        p.add(egui::Shape::line(line,Stroke::new(1.2,VIOLET.lerp_to_gamma(c,f).gamma_multiply(0.36+f*0.55))));
+    }
+    for (s,y,size,color) in [(if eq{"SYSTEM   /   01"}else{"VOICE   /   02"},32.,12.,c),(if eq{"Equalizer"}else{"Microphone"},67.,33.,Color32::WHITE)]{
+        p.text(r.left_top()+egui::vec2(26.,y),egui::Align2::LEFT_CENTER,s,egui::FontId::proportional(size),color);
+    }
+}
+fn faders<const N:usize>(ui:&mut egui::Ui,gains:&mut [f32;N],names:[&str;N],limit:f32,c:Color32,h:f32)->bool{
+    let mut changed=false;
+    ui.columns(N,|cols|{
+        for (i,col) in cols.iter_mut().enumerate(){
+            col.vertical_centered(|ui|{
+                let tint=c.lerp_to_gamma(VIOLET,i as f32/(N-1) as f32);
+                ui.label(RichText::new(format!("{:+.1}",gains[i])).monospace().color(tint));
+                ui.visuals_mut().selection.bg_fill=tint;
+                let response=ui.add_sized([32.,h],egui::Slider::new(&mut gains[i],-limit..=limit).vertical().trailing_fill(true).show_value(false));
+                changed |=response.changed();
+                caption(ui,names[i]);
+            });
         }
     });
+    changed
 }
-fn output_meter(ui: &mut egui::Ui, active: bool) {
-    if !active { return; }
-    signal_meter(ui, "HEADPHONE OUTPUT", system_audio::output_level_dbfs());
-}
-fn signal_meter(ui: &mut egui::Ui, label: &str, level: f32) {
-    let dbfs = level.clamp(-60.0, 0.0);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(9.0).strong().color(Color32::from_rgb(130, 159, 159)));
-        ui.label(RichText::new(format!("{dbfs:.0} dBFS")).size(10.0).color(Color32::from_rgb(191, 218, 203)));
+fn meter(ui:&mut egui::Ui,label:&str,level:f32,on:bool,c:Color32){
+    let db=if on {level.clamp(-60.,0.)}else{-60.};
+    ui.horizontal(|ui|{
+        ui.label(label);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{ui.monospace(format!("{db:.0} dBFS"));});
     });
-    ui.add(egui::ProgressBar::new(((dbfs + 60.0) / 60.0).clamp(0.0, 1.0)).desired_height(7.0).fill(Color32::from_rgb(126, 202, 161)));
+    let (r,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),8.),egui::Sense::hover());
+    let w=r.width()/32.;
+    for i in 0..32{
+        let color=if i as f32 >= (db+60.)*32./60. {EDGE}else if i>28 {PINK}else{c};
+        ui.painter().rect_filled(egui::Rect::from_min_size(r.min+egui::vec2(w*i as f32,0.),egui::vec2(w-2.,8.)),2.,color);
+    }
 }
 fn note_name(key: u8) -> &'static str { ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"][key as usize % 12] }
 fn style(ctx: &egui::Context) {
@@ -850,13 +881,14 @@ fn style(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
     let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
     style.visuals = egui::Visuals::dark();
-    style.visuals.panel_fill = Color32::from_rgb(10, 12, 23);
-    style.visuals.window_fill = Color32::from_rgb(15, 24, 29);
-    style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(25, 39, 43);
-    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(37, 65, 57);
-    style.visuals.widgets.active.bg_fill = Color32::from_rgb(53, 100, 77);
-    style.visuals.selection.bg_fill = Color32::from_rgb(63, 133, 96);
-    style.spacing.item_spacing = Vec2::new(10.0, 9.0);
+
+    style.visuals.panel_fill=Color32::from_rgb(10,12,23);
+    style.visuals.window_fill=Color32::from_rgb(23,28,46);
+    style.visuals.selection.bg_fill=Color32::from_rgb(56,75,115);
+    style.visuals.widgets.hovered.bg_fill=EDGE;
+    style.visuals.widgets.inactive.bg_fill=EDGE;
+    style.spacing.interact_size.y=24.;
+    style.spacing.item_spacing=Vec2::new(10.,8.);
     ctx.set_style_of(egui::Theme::Dark, style);
 }
 
@@ -981,4 +1013,26 @@ pub fn run() {
         register_login_item();
         Ok(Box::new(app))
     })) { eprintln!("Toneform failed to open: {error}"); }
+}
+
+#[cfg(test)]
+#[test]
+fn studio_controls_fit_narrow_window() {
+    let ctx = egui::Context::default();
+    style(&ctx);
+    let mut gains = ToneformApp::PRESETS[3];
+    let before = gains;
+    let _ = ctx.run_ui(Default::default(), |ui| {
+        ui.set_width(536.);
+        hero(ui, true, 0.);
+        ui.columns(4, |cols| {
+            for col in cols {
+                let w = col.available_width();
+                key(col, "Extreme Bass", true, ICE, w);
+                assert!(col.min_rect().width() <= w + 1.);
+            }
+        });
+        assert!(!faders(ui, &mut gains, ["32","64","125","250","500","1k","2k","4k","8k","16k"], 18., ICE, 116.));
+        assert_eq!(before, gains);
+    });
 }
