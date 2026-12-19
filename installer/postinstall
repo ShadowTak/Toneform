@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+if [ "$3" = "/" ]; then
+    /usr/bin/killall coreaudiod 2>/dev/null || true
+fi
+exit 0

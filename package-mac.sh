@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+cargo build --release
+cargo build --release -p toneform-hal
+bundle="target/Toneform.app"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+cp Toneform.icns "$bundle/Contents/Resources/Toneform.icns"
+cp target/release/toneform "$bundle/Contents/MacOS/Toneform"
+cp Info.plist "$bundle/Contents/Info.plist"
+driver="$bundle/Contents/Resources/Toneform.driver"
+mkdir -p "$driver/Contents/MacOS"
+cp driver/Info.plist "$driver/Contents/Info.plist"
+cp target/release/libtoneform_hal.dylib "$driver/Contents/MacOS/Toneform"
+install_name_tool -id @rpath/Toneform "$driver/Contents/MacOS/Toneform"
+licenses="$bundle/Contents/Resources/Licenses"
+mkdir -p "$licenses"
+cp vendor/cpal/LICENSE "$licenses/CPAL.txt"
+cp vendor/skatotune/LICENSE "$licenses/Skatotune.txt"
+cp vendor/tympan-aspl/LICENSE-MIT "$licenses/Tympan-MIT.txt"
+cp vendor/tympan-aspl/LICENSE-APACHE "$licenses/Tympan-Apache.txt"
+cp driver/APPLE_SAMPLE_LICENSE.txt "$licenses/Apple.txt"
+identity="${TONEFORM_SIGN_IDENTITY:--}"
+codesign --force --sign "$identity" "$driver"
+codesign --force --sign "$identity" --identifier local.toneform.audio "$bundle"
+printf 'Created %s\n' "$bundle"
