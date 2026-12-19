@@ -2,7 +2,7 @@ use std::{
     ffi::{CStr, CString, c_char, c_void},
     mem::transmute,
     ptr,
-    sync::{mpsc::{self, Receiver, TryRecvError}, Arc, Mutex, OnceLock, atomic::Ordering},
+    sync::{mpsc::{self, Receiver, TryRecvError}, Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
 
@@ -21,6 +21,7 @@ struct AudioDevice { id: u32, name: String }
 
 #[link(name = "CoreAudio", kind = "framework")]
 unsafe extern "C" {
+    fn AudioObjectAddPropertyListener(object: u32, address: *const AudioAddress, listener: unsafe extern "C" fn(u32, u32, *const AudioAddress, *mut c_void) -> i32, data: *mut c_void) -> i32;
     fn AudioObjectGetPropertyDataSize(object: u32, address: *const AudioAddress, qualifier_size: u32, qualifier: *const c_void, data_size: *mut u32) -> i32;
     fn AudioObjectGetPropertyData(object: u32, address: *const AudioAddress, qualifier_size: u32, qualifier: *const c_void, data_size: *mut u32, data: *mut c_void) -> i32;
     fn AudioObjectSetPropertyData(object: u32, address: *const AudioAddress, qualifier_size: u32, qualifier: *const c_void, data_size: u32, data: *const c_void) -> i32;
@@ -66,6 +67,13 @@ static PHYSICAL_INPUT: OnceLock<Mutex<u32>> = OnceLock::new();
 static VOLUME_BASE: OnceLock<Mutex<(u32, u32, f32)>> = OnceLock::new();
 static MENU_ACTIONS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 const EQ_PRESETS: [&str; 12] = ["Game", "Cinema", "Music", "Bass", "Extreme Bass", "Sub Bass", "Flat", "EDM", "Hip Hop", "Vocal", "Rock", "Air"];
+static DEVICES_CHANGED: AtomicBool = AtomicBool::new(false);
+static DEVICE_LISTENER: AtomicBool = AtomicBool::new(false);
+unsafe extern "C" fn devices_changed(_: u32, _: u32, _: *const AudioAddress, _: *mut c_void) -> i32 {
+    DEVICES_CHANGED.store(true, Ordering::Release);
+    if let Some(ctx) = GUI_CONTEXT.get() { ctx.request_repaint(); }
+    0
+}
 static GUI_CONTEXT: OnceLock<egui::Context> = OnceLock::new();
 
 fn address(selector: u32, scope: u32) -> AudioAddress { AudioAddress { selector, scope, element: 0 } }
@@ -252,34 +260,47 @@ struct ToneformApp {
     audio_task: Option<AudioTask>,
     mic_task: Option<AudioTask>,
     device_refresh: Option<Receiver<(Vec<AudioDevice>, Vec<String>)>>,
+    startup_devices: Option<Receiver<(u32, Vec<AudioDevice>, Vec<String>, u32, usize, String, bool)>>,
 }
 impl ToneformApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         style(&cc.egui_ctx);
-        let id = find_toneform().unwrap_or(0);
-        let mut default_input = property_u32(DEFAULT_INPUT);
-        if default_input == id || is_virtual_input(default_input) {
-            if let Some(device) = audio_devices(INPUT).first() {
-                if set_default_input(device.id).is_ok() { default_input = device.id; }
-            }
-        }
-        if default_input != 0 && default_input != id { if let Ok(mut saved) = PHYSICAL_INPUT.get_or_init(|| Mutex::new(default_input)).lock() { *saved = default_input; } }
-        let outputs = audio_devices(OUTPUT).into_iter().filter(|d| d.id != id).collect::<Vec<_>>();
-        let default = property_u32(DEFAULT_OUTPUT);
-        let system_default = property_u32(DEFAULT_SYSTEM_OUTPUT);
-        let restored_route = default == id && id != 0;
-        let preferred = if restored_route { system_default } else { default };
-        let mut selected_output = if outputs.iter().any(|device| device.id == preferred) { preferred } else { outputs.first().map_or(0, |device| device.id) };
         let saved_settings = SavedSettings::load();
-        if let Some(device) = outputs.iter().find(|d| device_name(d.id, UID).as_deref() == Some(saved_settings.output_uid.as_str())) { selected_output = device.id; }
-        if let Ok(mut saved) = PHYSICAL_OUTPUT.get_or_init(|| Mutex::new(selected_output)).lock() { *saved = selected_output; }
-        if selected_output != 0 && selected_output != default { let _ = set_default_outputs(selected_output, selected_output); }
-        let inputs = input_names();
-        let selected_input = inputs.iter().position(|name| name == &saved_settings.input_name).or_else(|| device_name(default_input, NAME).and_then(|name| inputs.iter().position(|input| input == &name))).unwrap_or(0);
-        let mut app = Self { outputs, inputs, selected_output, selected_input, gains: saved_settings.gains.map(|v| v.clamp(-18.0, 18.0)), mic_tone: saved_settings.mic_tone.map(|v| v.clamp(-9.0, 9.0)), key: saved_settings.key.min(11), major: saved_settings.major, master: saved_settings.master.clamp(-24.0, 6.0),
+        let initial_settings = saved_settings.clone();
+        let (sender, startup_devices) = mpsc::channel();
+        let ctx = cc.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let saved_settings = initial_settings;
+            let registered = unsafe { AudioObjectAddPropertyListener(SYSTEM, &address(DEVICES, GLOBAL), devices_changed, ptr::null_mut()) } == 0;
+            DEVICE_LISTENER.store(registered, Ordering::Release);
+            let id = find_toneform().unwrap_or(0);
+            let mut default_input = property_u32(DEFAULT_INPUT);
+            if default_input == id || is_virtual_input(default_input) {
+                if let Some(device) = audio_devices(INPUT).first() {
+                    if set_default_input(device.id).is_ok() { default_input = device.id; }
+                }
+            }
+            if default_input != 0 && default_input != id { if let Ok(mut saved) = PHYSICAL_INPUT.get_or_init(|| Mutex::new(default_input)).lock() { *saved = default_input; } }
+            let outputs = audio_devices(OUTPUT).into_iter().filter(|d| d.id != id).collect::<Vec<_>>();
+            let default = property_u32(DEFAULT_OUTPUT);
+            let system_default = property_u32(DEFAULT_SYSTEM_OUTPUT);
+            let restored_route = default == id && id != 0;
+            let preferred = if restored_route { system_default } else { default };
+            let mut selected_output = if outputs.iter().any(|device| device.id == preferred) { preferred } else { outputs.first().map_or(0, |device| device.id) };
+            if let Some(device) = outputs.iter().find(|d| device_name(d.id, UID).as_deref() == Some(saved_settings.output_uid.as_str())) { selected_output = device.id; }
+            if let Ok(mut saved) = PHYSICAL_OUTPUT.get_or_init(|| Mutex::new(selected_output)).lock() { *saved = selected_output; }
+            if selected_output != 0 && selected_output != default { let _ = set_default_outputs(selected_output, selected_output); }
+            let inputs = input_names();
+            let selected_input = inputs.iter().position(|name| name == &saved_settings.input_name).or_else(|| device_name(default_input, NAME).and_then(|name| inputs.iter().position(|input| input == &name))).unwrap_or(0);
+            let output_uid = device_name(selected_output, UID).unwrap_or_else(|| saved_settings.output_uid.clone());
+            let _ = sender.send((id, outputs, inputs, selected_output, selected_input, output_uid, restored_route));
+            ctx.request_repaint();
+        });
+        let output_uid = saved_settings.output_uid.clone();
+        let mut app = Self { outputs: Vec::new(), inputs: Vec::new(), selected_output: 0, selected_input: 0, gains: saved_settings.gains.map(|v| v.clamp(-18.0, 18.0)), mic_tone: saved_settings.mic_tone.map(|v| v.clamp(-9.0, 9.0)), key: saved_settings.key.min(11), major: saved_settings.major, master: saved_settings.master.clamp(-24.0, 6.0),
             eq_on: false, mic_on: false, rap_on: false, page: if saved_settings.microphone_page { Page::Microphone } else { Page::Equalizer },
-            status: if id == 0 { "Toneform audio driver not found".into() } else if restored_route { "Recovered direct audio output from the previous session".into() } else { "Ready · enable System EQ to process Mac audio".into() },
-            status_error: id == 0, refreshed: Instant::now(), animate: 0.0, output_uid: device_name(selected_output, UID).unwrap_or_default(), high_detail: saved_settings.high_detail, virtual_surround: saved_settings.virtual_surround, saved_settings, startup_eq: true, startup_mic: true, startup_at: Instant::now(), audio_task: None, mic_task: None, device_refresh: None };
+            status: "Detecting audio devices…".into(),
+            status_error: false, refreshed: Instant::now(), animate: 0.0, output_uid, high_detail: saved_settings.high_detail, virtual_surround: saved_settings.virtual_surround, saved_settings, startup_eq: true, startup_mic: true, startup_at: Instant::now(), audio_task: None, mic_task: None, device_refresh: None, startup_devices: Some(startup_devices) };
         // Migrate the previous bass presets without changing custom curves.
         for (old, new) in [
             ([10., 12., 9., 4.], [5., 6., 4., 2.]),
@@ -314,12 +335,13 @@ impl ToneformApp {
         }
     }
     fn refresh_devices(&mut self) {
-        if self.device_refresh.is_some() { return; }
-        let toneform = current_toneform();
+        if self.device_refresh.is_some() || self.startup_devices.is_some() { return; }
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
-            let outputs = audio_devices(OUTPUT).into_iter().filter(|d| d.id != toneform).collect();
+            let _ = find_toneform();
+            let outputs = audio_devices(OUTPUT);
             let _ = sender.send((outputs, input_names()));
+            if let Some(ctx) = GUI_CONTEXT.get() { ctx.request_repaint(); }
         });
         self.device_refresh = Some(receiver);
         self.refreshed = Instant::now();
@@ -332,7 +354,11 @@ impl ToneformApp {
                 let previous_input = self.inputs.get(self.selected_input).cloned();
                 self.inputs = inputs;
                 if let Some(index) = previous_input.and_then(|name| self.inputs.iter().position(|item| item == &name)) { self.selected_input = index; }
-                if !self.outputs.iter().any(|device| device.id == self.selected_output) { self.selected_output = self.outputs.first().map_or(0, |device| device.id); }
+                if self.audio_task.is_none() && !self.outputs.iter().any(|device| device.id == self.selected_output) {
+                    self.selected_output = self.outputs.first().map_or(0, |device| device.id);
+                    if let Some(saved) = PHYSICAL_OUTPUT.get() { if let Ok(mut value) = saved.lock() { *value = self.selected_output; } }
+                    if let Some(uid) = device_name(self.selected_output, UID) { self.output_uid = uid; }
+                }
                 if self.selected_input >= self.inputs.len() { self.selected_input = 0; }
                 self.device_refresh = None;
                 self.refreshed = Instant::now();
@@ -364,7 +390,7 @@ impl ToneformApp {
             self.status = "Restoring direct audio…".into(); self.status_error = false;
             return;
         }
-        if self.audio_task.is_some() { return; }
+        if self.audio_task.is_some() || self.selected_output == 0 { return; }
         
         let toneform = current_toneform();
         if toneform == 0 { self.status = "Toneform virtual input is unavailable".into(); self.status_error = true; return; }
@@ -468,13 +494,14 @@ impl ToneformApp {
         std::thread::spawn(move || {
             let started = start();
             let _ = result_sender.send(started.clone());
-            if started.is_ok() && stop_receiver.recv().is_ok() { let _ = result_sender.send(stop()); }
+            if let Some(ctx) = GUI_CONTEXT.get() { ctx.request_repaint(); }
+            if started.is_ok() && stop_receiver.recv().is_ok() { let _ = result_sender.send(stop()); if let Some(ctx) = GUI_CONTEXT.get() { ctx.request_repaint(); } }
         });
         let slot = if state == AudioTaskState::StartingEq { &mut self.audio_task } else { &mut self.mic_task };
         *slot = Some(AudioTask { state, receiver, stop: stop_sender });
     }
     fn audio_controls_busy(&self) -> bool {
-        [self.audio_task.as_ref(), self.mic_task.as_ref()].into_iter().flatten().any(|task| matches!(task.state, AudioTaskState::StartingEq | AudioTaskState::StoppingEq | AudioTaskState::StartingMic | AudioTaskState::StoppingMic | AudioTaskState::StartingRap))
+        self.startup_devices.is_some() || [self.audio_task.as_ref(), self.mic_task.as_ref()].into_iter().flatten().any(|task| matches!(task.state, AudioTaskState::StartingEq | AudioTaskState::StoppingEq | AudioTaskState::StartingMic | AudioTaskState::StoppingMic | AudioTaskState::StartingRap))
     }
     fn poll_audio_task(&mut self) {
         self.poll_session(false);
@@ -547,18 +574,39 @@ const VOICES:[[f32;3];4]=[[0.0, 0.0, 0.0], [3.5, 1.0, -1.0], [-2.0, 1.5, 3.0], [
 }
 impl eframe::App for ToneformApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(receiver) = &self.startup_devices {
+            match receiver.try_recv() {
+                Ok((id, outputs, inputs, selected_output, selected_input, output_uid, restored_route)) => {
+                    self.outputs = outputs;
+                    self.inputs = inputs;
+                    self.selected_output = selected_output;
+                    self.selected_input = selected_input;
+                    self.output_uid = output_uid;
+                    self.status_error = id == 0;
+                    self.status = if id == 0 { "Toneform audio driver not found" } else if restored_route { "Recovered direct audio output" } else { "Audio devices ready" }.into();
+                    self.startup_devices = None;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.startup_devices = None;
+                    self.status = "Could not initialize audio devices".into();
+                    self.status_error = true;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
         self.poll_audio_task();
         self.poll_device_refresh();
         if self.startup_eq || self.startup_mic {
             let permission = mic_permission_status();
-            if permission == 1 || permission == 2 || self.startup_at.elapsed() > Duration::from_secs(30) {
+            if self.startup_at.elapsed() > Duration::from_secs(30) {
                 self.startup_eq = false;
                 self.startup_mic = false;
-            } else if permission == 3 && !self.audio_controls_busy() && self.startup_at.elapsed() > Duration::from_millis(500) {
+            } else if !self.audio_controls_busy() {
+                if permission == 1 || permission == 2 { self.startup_mic = false; }
                 if self.startup_eq && self.selected_output != 0 && find_toneform().is_ok() {
                     self.startup_eq = false;
                     if !self.eq_on { self.toggle_eq(); }
-                } else if self.startup_mic && !self.inputs.is_empty() && device_ids().into_iter().any(|id| device_name(id, UID).as_deref() == Some(MIC_UID)) {
+                } else if permission == 3 && self.startup_mic && !self.inputs.is_empty() && device_ids().into_iter().any(|id| device_name(id, UID).as_deref() == Some(MIC_UID)) {
                     self.startup_mic = false;
                     if !self.mic_on { self.toggle_mic(); }
                 }
@@ -585,10 +633,14 @@ impl eframe::App for ToneformApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
-        if self.audio_task.is_none() && self.mic_task.is_none() && self.refreshed.elapsed().as_secs() >= 2 { self.refresh_devices(); }
-        let visible = ctx.input(|i| i.viewport().visible().unwrap_or(true));
+        if self.startup_devices.is_none() && self.device_refresh.is_none()
+            && (DEVICES_CHANGED.swap(false, Ordering::AcqRel)
+                || (!DEVICE_LISTENER.load(Ordering::Acquire) && self.refreshed.elapsed().as_secs() >= 2)) {
+            self.refresh_devices();
+        }
+        let visible = ctx.input(|i| i.viewport().visible().unwrap_or(true) && !i.viewport().minimized.unwrap_or(false) && !i.viewport().occluded.unwrap_or(false));
         if visible { self.animate = ctx.input(|i| i.time as f32); }
-        ctx.request_repaint_after(std::time::Duration::from_millis(if visible { 33 } else { 1000 }));
+        ctx.request_repaint_after(std::time::Duration::from_millis(if visible || self.audio_controls_busy() || self.startup_eq || self.startup_mic { 33 } else { 1000 }));
         self.save_settings();
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -651,7 +703,7 @@ impl ToneformApp {
             caption(ui,"PLAYBACK DEVICE");
                 let selected_name = self.outputs.iter().find(|d| d.id == self.selected_output).map(|d| d.name.as_str()).unwrap_or("No output found");
                 let mut requested_output = None;
-                ui.add_enabled_ui(self.audio_task.is_none() && self.mic_task.is_none(), |ui| {
+                ui.add_enabled_ui(!self.audio_controls_busy() && self.audio_task.is_none() && self.mic_task.is_none(), |ui| {
                     egui::ComboBox::from_id_salt("output_device").selected_text(selected_name).width(196.).truncate().show_ui(ui, |ui| {
                         for device in &self.outputs { if ui.selectable_label(device.id == self.selected_output, &device.name).clicked() { requested_output = Some(device.id); } }
                     });

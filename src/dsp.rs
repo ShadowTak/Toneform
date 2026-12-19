@@ -67,6 +67,14 @@ impl StereoSpatial {
         Self { delay: vec![[0.0; 2]; taps[3] + 1], position: 0, taps, cross: [0.0; 2], mix: 0.0 }
     }
     fn process(&mut self, frame: [f32; 2], enabled: bool) -> [f32; 2] {
+        if !enabled && self.mix < 0.0001 {
+            if self.mix != 0.0 {
+                self.delay.fill([0.0; 2]);
+                self.cross = [0.0; 2];
+                self.mix = 0.0;
+            }
+            return frame;
+        }
         self.delay[self.position] = frame;
         let at = |tap: usize| self.delay[(self.position + self.delay.len() - tap) % self.delay.len()];
         let near = at(self.taps[0]);
@@ -133,11 +141,17 @@ impl Equalizer {
             frame[0] = self.filters[0][index].run(frame[0]);
             frame[1] = self.filters[1][index].run(frame[1]);
         }
-        self.detail_mix += ((if HIGH_DETAIL.load(Ordering::Relaxed) { 1.0 } else { 0.0 }) - self.detail_mix) * 0.002;
-        for (channel, sample) in frame.iter_mut().enumerate() {
-            let detailed = self.detail[channel][0].run(*sample);
-            let detailed = self.detail[channel][1].run(detailed) * 0.90;
-            *sample += (detailed - *sample) * self.detail_mix;
+        let detail_enabled = HIGH_DETAIL.load(Ordering::Relaxed);
+        if detail_enabled || self.detail_mix >= 0.0001 {
+            self.detail_mix += ((if detail_enabled { 1.0 } else { 0.0 }) - self.detail_mix) * 0.002;
+            for (channel, sample) in frame.iter_mut().enumerate() {
+                let detailed = self.detail[channel][0].run(*sample);
+                let detailed = self.detail[channel][1].run(detailed) * 0.90;
+                *sample += (detailed - *sample) * self.detail_mix;
+            }
+        } else if self.detail_mix != 0.0 {
+            self.detail_mix = 0.0;
+            for filter in self.detail.iter_mut().flatten() { filter.z1 = 0.0; filter.z2 = 0.0; }
         }
         frame = self.spatial.process(frame, VIRTUAL_SURROUND.load(Ordering::Relaxed));
         const CEILING: f32 = 0.891_250_9; // -1 dBFS
