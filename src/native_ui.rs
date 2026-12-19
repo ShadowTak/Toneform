@@ -215,6 +215,8 @@ struct SavedSettings {
     output_uid: String,
     input_name: String,
     microphone_page: bool,
+    high_detail: bool,
+    virtual_surround: bool,
 }
 
 fn settings_path() -> Option<std::path::PathBuf> {
@@ -244,6 +246,8 @@ struct ToneformApp {
     startup_eq: bool,
     startup_mic: bool,
     startup_at: Instant,
+    high_detail: bool,
+    virtual_surround: bool,
     output_uid: String,
     audio_task: Option<AudioTask>,
     mic_task: Option<AudioTask>,
@@ -275,7 +279,7 @@ impl ToneformApp {
         let mut app = Self { outputs, inputs, selected_output, selected_input, gains: saved_settings.gains.map(|v| v.clamp(-18.0, 18.0)), mic_tone: saved_settings.mic_tone.map(|v| v.clamp(-9.0, 9.0)), key: saved_settings.key.min(11), major: saved_settings.major, master: saved_settings.master.clamp(-24.0, 6.0),
             eq_on: false, mic_on: false, rap_on: false, page: if saved_settings.microphone_page { Page::Microphone } else { Page::Equalizer },
             status: if id == 0 { "Toneform audio driver not found".into() } else if restored_route { "Recovered direct audio output from the previous session".into() } else { "Ready · enable System EQ to process Mac audio".into() },
-            status_error: id == 0, refreshed: Instant::now(), animate: 0.0, output_uid: device_name(selected_output, UID).unwrap_or_default(), saved_settings, startup_eq: true, startup_mic: true, startup_at: Instant::now(), audio_task: None, mic_task: None, device_refresh: None };
+            status_error: id == 0, refreshed: Instant::now(), animate: 0.0, output_uid: device_name(selected_output, UID).unwrap_or_default(), high_detail: saved_settings.high_detail, virtual_surround: saved_settings.virtual_surround, saved_settings, startup_eq: true, startup_mic: true, startup_at: Instant::now(), audio_task: None, mic_task: None, device_refresh: None };
         // Migrate the previous bass presets without changing custom curves.
         for (old, new) in [
             ([10., 12., 9., 4.], [5., 6., 4., 2.]),
@@ -287,6 +291,7 @@ impl ToneformApp {
             if app.gains[..4] == old { app.gains[..4].copy_from_slice(&new); }
         }
         app.publish_gains();
+        app.publish_sound_modes();
         app.publish_mic_tone();
         app.save_settings();
         app
@@ -298,6 +303,8 @@ impl ToneformApp {
             output_uid: self.output_uid.clone(),
             input_name: self.inputs.get(self.selected_input).cloned().unwrap_or_else(|| self.saved_settings.input_name.clone()),
             microphone_page: self.page == Page::Microphone,
+            high_detail: self.high_detail,
+            virtual_surround: self.virtual_surround,
         };
         if settings != self.saved_settings {
             match settings.write() {
@@ -526,6 +533,10 @@ impl ToneformApp {
         ];
         self.gains = presets[index]; self.publish_gains();
     }
+    fn publish_sound_modes(&self) {
+        dsp::HIGH_DETAIL.store(self.high_detail, Ordering::Relaxed);
+        dsp::VIRTUAL_SURROUND.store(self.virtual_surround, Ordering::Relaxed);
+    }
     fn publish_gains(&self) { for (slot, value) in dsp::GAINS.iter().zip(self.gains) { slot.store(value.to_bits(), Ordering::Relaxed); } }
     fn apply_voice_profile(&mut self, index: usize) {
         self.mic_tone = [[0.0, 0.0, 0.0], [3.5, 1.0, -1.0], [-2.0, 1.5, 3.0], [3.5, 0.5, 2.0]][index];
@@ -563,6 +574,8 @@ impl eframe::App for ToneformApp {
                     4 => { if self.eq_on { self.toggle_eq(); } }
                     5 => self.set_auto_tune(false),
                     6 => { if self.mic_on { self.toggle_mic(); } }
+                    7 => { self.high_detail = !self.high_detail; self.publish_sound_modes(); if !self.eq_on && self.high_detail { self.toggle_eq(); } }
+                    8 => { self.virtual_surround = !self.virtual_surround; self.publish_sound_modes(); if !self.eq_on && self.virtual_surround { self.toggle_eq(); } }
                     10..=21 => { self.apply_profile((action - 10) as usize); if !self.eq_on { self.toggle_eq(); } }
                     _ => {}
                 }
@@ -671,7 +684,17 @@ impl ToneformApp {
                     if ui.add_enabled_ui(!self.audio_controls_busy(), |ui| ui.add_sized([110.0, 38.0], egui::Button::new(RichText::new(label).strong()).fill(if self.eq_on { Color32::from_rgb(41, 111, 81) } else { Color32::from_rgb(31, 42, 47) }).stroke(Stroke::new(1.0, Color32::from_rgb(73, 126, 101))))).inner.clicked() { self.toggle_eq(); }
                 });
             });
-            ui.add_space(16.0);
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                let detail = ui.toggle_value(&mut self.high_detail, "High Detail");
+                let surround = ui.toggle_value(&mut self.virtual_surround, "Virtual 7.1");
+                if detail.changed() || surround.changed() {
+                    self.publish_sound_modes();
+                    if !self.eq_on && !self.audio_controls_busy() && (self.high_detail || self.virtual_surround) { self.toggle_eq(); }
+                }
+            });
+            ui.label(RichText::new("High Detail: presence and air · Virtual 7.1: stereo-derived surround for headphones").size(11.0).color(Color32::from_rgb(142, 160, 159)));
+            ui.add_space(12.0);
             ui.horizontal_wrapped(|ui| {
                 for (index, label) in EQ_PRESETS.into_iter().enumerate() {
                     if ui.add(egui::Button::new(label).fill(Color32::from_rgb(24, 39, 43)).stroke(Stroke::new(1.0, Color32::from_rgb(47, 66, 68)))).clicked() { self.apply_profile(index); }
@@ -871,7 +894,7 @@ fn register_login_item() {
         let service = send_id0(cls, "mainAppService");
         if service.is_null() { return; }
         let status: unsafe extern "C" fn(Id, Sel) -> isize = transmute(objc_msgSend as *const ());
-        if status(service, selector("status")) == 0 {
+        if matches!(status(service, selector("status")), 0 | 3) {
             let register: unsafe extern "C" fn(Id, Sel, *mut Id) -> objc2::runtime::Bool = transmute(objc_msgSend as *const ());
             let mut error = ptr::null_mut();
             let _ = register(service, selector("registerAndReturnError:"), &mut error);
@@ -923,7 +946,7 @@ unsafe fn install_status_item() {
         let item = unsafe { send_id3(send_id0(class("NSMenuItem"), "alloc"), "initWithTitle:action:keyEquivalent:", ns_string(title), selector(action), ns_string("")) };
         unsafe { send_void_id(item, "setTarget:", delegate); send_void_id(menu, "addItem:", item); }
     }
-    let mut quick_items = vec![("EQ On", 1), ("EQ Off", 4), ("Auto-Tune On", 2), ("Auto-Tune Off", 5), ("Start Mic Processing", 3), ("Stop Mic Processing", 6)];
+    let mut quick_items = vec![("EQ On", 1), ("EQ Off", 4), ("Auto-Tune On", 2), ("Auto-Tune Off", 5), ("Start Mic Processing", 3), ("Stop Mic Processing", 6), ("Toggle High Detail", 7), ("Toggle Virtual 7.1", 8)];
     let preset_menu = unsafe { send_id1(send_id0(class("NSMenu"), "alloc"), "initWithTitle:", ns_string("EQ Presets")) };
     quick_items.extend(EQ_PRESETS.iter().enumerate().map(|(i, title)| (*title, 10 + i as isize)));
     for (title, tag) in quick_items {
