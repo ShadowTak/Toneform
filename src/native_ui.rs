@@ -260,6 +260,8 @@ struct ToneformApp {
     audio_task: Option<AudioTask>,
     mic_task: Option<AudioTask>,
     device_refresh: Option<Receiver<(Vec<AudioDevice>, Vec<String>)>>,
+    restart_eq: bool,
+    restart_mic: bool,
     startup_devices: Option<Receiver<(u32, Vec<AudioDevice>, Vec<String>, u32, usize, String, bool)>>,
 }
 impl ToneformApp {
@@ -302,7 +304,7 @@ impl ToneformApp {
         let mut app = Self { outputs: Vec::new(), inputs: Vec::new(), selected_output: 0, selected_input: 0, gains: saved_settings.gains.map(|v| v.clamp(-18.0, 18.0)), mic_tone: saved_settings.mic_tone.map(|v| v.clamp(-9.0, 9.0)), key: saved_settings.key.min(11), major: saved_settings.major, master: saved_settings.master.clamp(-24.0, 6.0),
             eq_on: false, mic_on: false, rap_on: false, page: if saved_settings.microphone_page { Page::Microphone } else { Page::Equalizer },
             status: "Detecting audio devices…".into(),
-            status_error: false, refreshed: Instant::now(), animate: 0.0, output_uid, high_detail: saved_settings.high_detail, virtual_surround: saved_settings.virtual_surround, saved_settings, startup_eq: true, startup_mic: true, startup_at: Instant::now(), audio_task: None, mic_task: None, device_refresh: None, startup_devices: Some(startup_devices) };
+            status_error: false, refreshed: Instant::now(), animate: 0.0, output_uid, high_detail: saved_settings.high_detail, virtual_surround: saved_settings.virtual_surround, saved_settings, startup_eq: true, startup_mic: true, startup_at: Instant::now(), audio_task: None, mic_task: None, device_refresh: None, restart_eq: false, restart_mic: false, startup_devices: Some(startup_devices) };
         // Migrate the previous bass presets without changing custom curves.
         for (old, new) in [
             ([10., 12., 9., 4.], [5., 6., 4., 2.]),
@@ -375,12 +377,22 @@ impl ToneformApp {
         }
     }
     fn select_output(&mut self, id: u32) {
-        if id == 0 || self.audio_task.is_some() || self.mic_task.is_some() { return; }
+        if id == 0 || id == self.selected_output { return; }
         if let Some(saved) = PHYSICAL_OUTPUT.get() { if let Ok(mut value) = saved.lock() { *value = id; } }
         self.selected_output = id;
         self.output_uid = device_name(id, UID).unwrap_or_default();
+        if self.eq_on {
+            self.restart_eq = true;
+            if let Some(task) = &mut self.audio_task { task.state = AudioTaskState::StoppingEq; let _ = task.stop.send(()); }
+        }
+        if self.mic_on {
+            self.restart_mic = true;
+            system_audio::mute_mic_monitor();
+            system_audio::set_auto_tune(false);
+            if let Some(task) = &mut self.mic_task { task.state = AudioTaskState::StoppingMic; let _ = task.stop.send(()); }
+        }
         match set_default_outputs(id, id) {
-            Ok(()) => { self.status = "Output device updated".into(); self.status_error = false; }
+            Ok(()) => { self.status = "Playback device changed · restarting active audio".into(); self.status_error = false; }
             Err(error) => { self.status = error; self.status_error = true; }
         }
     }
@@ -602,6 +614,10 @@ impl eframe::App for ToneformApp {
             }
         }
         self.poll_audio_task();
+        if !self.audio_controls_busy() {
+            if self.restart_eq { self.restart_eq = false; self.eq_on = false; self.toggle_eq(); }
+            if self.restart_mic { self.restart_mic = false; self.mic_on = false; self.toggle_mic(); }
+        }
         self.poll_device_refresh();
         if self.startup_eq || self.startup_mic {
             let permission = mic_permission_status();
@@ -710,7 +726,7 @@ impl ToneformApp {
             caption(ui,"PLAYBACK DEVICE");
                 let selected_name = self.outputs.iter().find(|d| d.id == self.selected_output).map(|d| d.name.as_str()).unwrap_or("No output found");
                 let mut requested_output = None;
-                ui.add_enabled_ui(self.audio_task.is_none() && self.mic_task.is_none(), |ui| {
+                ui.add_enabled_ui(!self.audio_controls_busy(), |ui| {
                     egui::ComboBox::from_id_salt("output_device").selected_text(selected_name).width(196.).truncate().show_ui(ui, |ui| {
                         for device in &self.outputs { if ui.selectable_label(device.id == self.selected_output, &device.name).clicked() { requested_output = Some(device.id); } }
                     });
@@ -721,7 +737,7 @@ impl ToneformApp {
                 let previous_master = self.master;
                 let response = ui.add(egui::Slider::new(&mut self.master, -24.0..=6.0).suffix(" dB").show_value(true));
                 if response.changed() { if let Err(error) = set_output_gain(self.master, previous_master) { self.master = previous_master; self.status = error; self.status_error = true; } }
-            if self.audio_task.is_some() || self.mic_task.is_some(){ui.small("Stop EQ and mic to switch outputs.");}
+            if self.eq_on || self.mic_on {ui.small("Changing playback restarts active processing briefly.");}
         });
         card(ui,|ui|{
             heading(ui,"Signal levels");
@@ -804,11 +820,19 @@ impl ToneformApp {
                 ui.add_enabled_ui(!self.mic_on && !self.audio_controls_busy(),|ui|{
                     let selected = self.inputs.get(self.selected_input).map(String::as_str).unwrap_or("No microphone found");
                     egui::ComboBox::from_id_salt("input_device").selected_text(selected).width(245.).truncate().show_ui(ui, |ui| {
-                        for (index, input) in self.inputs.iter().enumerate() { if ui.selectable_label(index == self.selected_input, input).clicked() { self.selected_input = index; } }
+                        for (index, input) in self.inputs.iter().enumerate() { if ui.selectable_label(index == self.selected_input, input).clicked() {
+                            if index != self.selected_input && self.mic_on {
+                                self.restart_mic = true;
+                                system_audio::mute_mic_monitor();
+                                system_audio::set_auto_tune(false);
+                                if let Some(task) = &mut self.mic_task { task.state = AudioTaskState::StoppingMic; let _ = task.stop.send(()); }
+                            }
+                            self.selected_input = index;
+                        } }
                     });
                 });
             });
-            ui.small("Choose Toneform Microphone in your call app. Stop MIC to change the source.");
+            ui.small("Choose Toneform Microphone in your call app. Changing input restarts microphone processing briefly.");
             ui.separator();
             ui.horizontal_wrapped(|ui|{
                 heading(ui,"Auto-Tune");
