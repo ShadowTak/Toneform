@@ -77,14 +77,16 @@ impl StereoSpatial {
         let side = |x: [f32; 2]| (x[0] - x[1]) * 0.5;
         self.cross[0] += 0.12 * (near[1] - self.cross[0]);
         self.cross[1] += 0.12 * (near[0] - self.cross[1]);
-        let reflections = [
-            0.15 * side(early) - 0.10 * side(rear) + 0.05 * side(room),
-            -0.15 * side(rear) + 0.10 * side(early) - 0.05 * side(room),
-        ];
+        // Keep the added spatial signal out of the mono sum. Delay differences create lateral cues even on mono sources.
+        let center = |x: [f32; 2]| (x[0] + x[1]) * 0.5;
+        let ambience = 0.16 * (center(early) - center(rear))
+            + 0.09 * (center(room) - center(near));
+        let width = 0.50 * side(frame) + 0.24 * side(early) - 0.18 * side(rear)
+            + 0.10 * side(room) + ambience;
         self.mix += ((if enabled { 1.0 } else { 0.0 }) - self.mix) * 0.002;
         let wet = [
-            frame[0] * 0.86 + self.cross[0] * 0.14 + reflections[0],
-            frame[1] * 0.86 + self.cross[1] * 0.14 + reflections[1],
+            frame[0] * 0.92 + self.cross[0] * 0.08 + width,
+            frame[1] * 0.92 + self.cross[1] * 0.08 - width,
         ];
         [frame[0] + (wet[0] - frame[0]) * self.mix, frame[1] + (wet[1] - frame[1]) * self.mix]
     }
@@ -115,7 +117,7 @@ impl VoiceTone {
 impl Equalizer {
     pub fn new(rate: f32) -> Self {
         Self { rate, filters: [[Biquad::default(); 10]; 2], gains: [u32::MAX; 10], limiter_gain: 1.0,
-            detail: [[Biquad::peaking(rate, 3000.0, 1.4), Biquad::peaking(rate, 11000.0, 1.8)]; 2],
+            detail: [[Biquad::peaking(rate, 3400.0, 3.8), Biquad::peaking(rate, 10500.0, 4.6)]; 2],
             detail_mix: 0.0, spatial: StereoSpatial::new(rate) }
     }
 
@@ -134,7 +136,7 @@ impl Equalizer {
         self.detail_mix += ((if HIGH_DETAIL.load(Ordering::Relaxed) { 1.0 } else { 0.0 }) - self.detail_mix) * 0.002;
         for (channel, sample) in frame.iter_mut().enumerate() {
             let detailed = self.detail[channel][0].run(*sample);
-            let detailed = self.detail[channel][1].run(detailed) * 0.84;
+            let detailed = self.detail[channel][1].run(detailed) * 0.90;
             *sample += (detailed - *sample) * self.detail_mix;
         }
         frame = self.spatial.process(frame, VIRTUAL_SURROUND.load(Ordering::Relaxed));
@@ -177,5 +179,35 @@ mod tests {
             let gain = measured_gain_db(frequency, 6.0);
             assert!((gain - 6.0).abs() < 0.05, "{frequency} Hz measured {gain:.3} dB");
         }
+    }
+
+    #[test]
+    fn live_modes_change_audio_and_return_to_bypass() {
+        use super::{Equalizer, HIGH_DETAIL, VIRTUAL_SURROUND, Ordering};
+        let mut eq = Equalizer::new(48000.);
+        let mut measure = |hz: f32, polarity: f32| {
+            let mut energy = [0.; 2];
+            for i in 0..24000 {
+                let x = 0.1 * (std::f32::consts::TAU * hz * i as f32 / 48000.).sin();
+                let [l, r] = eq.process_frame([x, x * polarity]);
+                if i >= 12000 {
+                    energy[0] += l*l;
+                    energy[1] += ((l-r)*0.5).powi(2);
+                }
+            }
+            energy.map(|v| (v/12000.).sqrt())
+        };
+        let base = measure(3400., 1.)[0];
+        HIGH_DETAIL.store(true, Ordering::Relaxed);
+        let detail = measure(3400., 1.)[0];
+        HIGH_DETAIL.store(false, Ordering::Relaxed);
+        VIRTUAL_SURROUND.store(true, Ordering::Relaxed);
+        let mono = measure(1000., 1.)[1];
+        let stereo = measure(1000., -1.)[1];
+        VIRTUAL_SURROUND.store(false, Ordering::Relaxed);
+        let off = measure(3400., 1.);
+        println!("detail {:.2} dB, mono side {:.3}, stereo side {:.3}, reference {:.3}",20.*(detail/base).log10(),mono,stereo,base);
+        assert!(detail > base*1.35 && mono > 0.006 && stereo > base*1.2);
+        assert!((off[0]-base).abs()<0.0001 && off[1]<0.0001);
     }
 }

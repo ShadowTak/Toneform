@@ -686,8 +686,8 @@ impl ToneformApp {
                 ui.add_enabled_ui(!self.audio_controls_busy(),|ui|{
                     if key(ui,if self.eq_on {"EQ ON"}else{"EQ OFF"},self.eq_on,ICE,108.){self.toggle_eq();}
                 });
-                let detail=key(ui,"High Detail",self.high_detail,ICE,125.);
-                let surround=key(ui,"Virtual 7.1",self.virtual_surround,ICE,125.);
+                let detail=key(ui,if self.high_detail {"High Detail ON"}else{"High Detail"},self.high_detail,ICE,125.);
+                let surround=key(ui,if self.virtual_surround {"Virtual 7.1 ON"}else{"Virtual 7.1"},self.virtual_surround,ICE,125.);
                 if detail || surround {
                     self.high_detail ^= detail;
                     self.virtual_surround ^= surround;
