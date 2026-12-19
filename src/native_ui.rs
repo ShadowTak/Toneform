@@ -546,8 +546,7 @@ const VOICES:[[f32;3];4]=[[0.0, 0.0, 0.0], [3.5, 1.0, -1.0], [-2.0, 1.5, 3.0], [
     fn publish_mic_tone(&self) { for (slot, value) in dsp::MIC_GAINS.iter().zip(self.mic_tone) { slot.store(value.to_bits(), Ordering::Relaxed); } }
 }
 impl eframe::App for ToneformApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_audio_task();
         self.poll_device_refresh();
         if self.startup_eq || self.startup_mic {
@@ -590,6 +589,9 @@ impl eframe::App for ToneformApp {
         let visible = ctx.input(|i| i.viewport().visible().unwrap_or(true));
         if visible { self.animate = ctx.input(|i| i.time as f32); }
         ctx.request_repaint_after(std::time::Duration::from_millis(if visible { 33 } else { 1000 }));
+        self.save_settings();
+    }
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         ui.painter().rect_filled(ui.max_rect(), 0.0, Color32::from_rgb(10, 12, 23));
         egui::Frame::new().inner_margin(20).show(ui, |ui| {
             let eq = self.page == Page::Equalizer;
