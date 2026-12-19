@@ -710,7 +710,7 @@ impl ToneformApp {
             caption(ui,"PLAYBACK DEVICE");
                 let selected_name = self.outputs.iter().find(|d| d.id == self.selected_output).map(|d| d.name.as_str()).unwrap_or("No output found");
                 let mut requested_output = None;
-                ui.add_enabled_ui(!self.audio_controls_busy() && self.audio_task.is_none() && self.mic_task.is_none(), |ui| {
+                ui.add_enabled_ui(self.audio_task.is_none() && self.mic_task.is_none(), |ui| {
                     egui::ComboBox::from_id_salt("output_device").selected_text(selected_name).width(196.).truncate().show_ui(ui, |ui| {
                         for device in &self.outputs { if ui.selectable_label(device.id == self.selected_output, &device.name).clicked() { requested_output = Some(device.id); } }
                     });
