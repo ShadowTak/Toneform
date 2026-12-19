@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 cargo build --release
-cargo build --release -p toneform-hal
+cargo build --release -p toneform-hal -p toneform-mic-hal
 bundle="target/Toneform.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp Toneform.icns "$bundle/Contents/Resources/Toneform.icns"
@@ -22,5 +22,11 @@ cp vendor/tympan-aspl/LICENSE-APACHE "$licenses/Tympan-Apache.txt"
 cp driver/APPLE_SAMPLE_LICENSE.txt "$licenses/Apple.txt"
 identity="${TONEFORM_SIGN_IDENTITY:--}"
 codesign --force --sign "$identity" "$driver"
+mic="$bundle/Contents/Resources/ToneformMic.driver"
+mkdir -p "$mic/Contents/MacOS"
+cp driver-mic/Info.plist "$mic/Contents/Info.plist"
+cp target/release/libtoneform_mic_hal.dylib "$mic/Contents/MacOS/ToneformMic"
+install_name_tool -id @rpath/ToneformMic "$mic/Contents/MacOS/ToneformMic"
+codesign --force --sign "$identity" "$mic"
 codesign --force --sign "$identity" --identifier local.toneform.audio "$bundle"
 printf 'Created %s\n' "$bundle"

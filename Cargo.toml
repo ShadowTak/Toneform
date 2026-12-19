@@ -2,6 +2,7 @@
 members = [
     ".",
     "driver-rs",
+    "driver-mic-rs",
     "vendor/skatotune/crates/skato_core",
     "vendor/skatotune/crates/skato_detect",
     "vendor/skatotune/crates/skato_control",

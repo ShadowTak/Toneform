@@ -4,14 +4,14 @@ Native Rust audio studio for macOS (Apple Silicon). System EQ, live microphone m
 
 ## Install
 
-Download the DMG from [GitHub Releases](https://github.com/ShadowTak/Toneform/releases). Open it and run **Toneform Installer.pkg**. The installer places Toneform in Applications and installs its virtual CoreAudio driver in one operation. Administrator authorization is required to install the driver. Open Toneform from Applications after installation. macOS requests microphone access on first launch if needed.
+Download the DMG from [GitHub Releases](https://github.com/ShadowTak/Toneform/releases). Open it and run **Toneform Installer.pkg**. The installer places Toneform in Applications and installs its separate system EQ and microphone CoreAudio drivers in one operation. Administrator authorization is required to install the driver. Open Toneform from Applications after installation. macOS requests microphone access on first launch if needed.
 
 The public build is locally ad-hoc signed, with no Developer ID or notarization. macOS may require approval in Privacy & Security. Microphone permission is managed by macOS; a changed ad-hoc build may request permission again.
 
 ## Controls
 
 - The menu bar waveform icon offers EQ on/off, twelve EQ presets, Auto-Tune on/off, mic monitor start/stop, and quit.
-- EQ and microphone monitoring can run concurrently. Stop mic monitor to stop hearing its processed signal.
+- EQ and microphone monitoring can run concurrently. Start mic processing and select Toneform Microphone in your call app to receive processed voice. Stop mic processing to restore the previous default input.
 - Closing the window keeps Toneform running in the menu bar.
 - EQ bands, voice tone, key, scale, selected devices, and master setting are saved locally.
 

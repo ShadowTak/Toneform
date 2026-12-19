@@ -58,6 +58,7 @@ const VIRTUAL_TRANSPORT: u32 = u32::from_be_bytes(*b"virt");
 const DEFAULT_INPUT: u32 = u32::from_be_bytes(*b"dIn ");
 const MASTER_VOLUME: u32 = u32::from_be_bytes(*b"vmvc");
 const DEVICE_VOLUME: u32 = u32::from_be_bytes(*b"volm");
+const MIC_UID: &str = "com.toneform.audio.mic.device";
 const TONEFORM_UID: &str = "com.toneform.audio.driver.device";
 static TONEFORM: OnceLock<Mutex<u32>> = OnceLock::new();
 static PHYSICAL_OUTPUT: OnceLock<Mutex<u32>> = OnceLock::new();
@@ -139,7 +140,7 @@ fn is_virtual_input(id: u32) -> bool {
 }
 fn audio_devices(scope: u32) -> Vec<AudioDevice> {
     device_ids().into_iter().filter_map(|id| {
-        if device_name(id, UID).as_deref() == Some(TONEFORM_UID) || (scope == INPUT && is_virtual_input(id)) { return None; }
+        if matches!(device_name(id, UID).as_deref(), Some(TONEFORM_UID | MIC_UID)) || (scope == INPUT && is_virtual_input(id)) { return None; }
         let name = device_name(id, NAME)?;
         has_streams(id, scope).then_some(AudioDevice { id, name })
     }).collect()
@@ -351,7 +352,7 @@ impl ToneformApp {
         
         let start = move || {
             let default_input = property_u32(DEFAULT_INPUT);
-            let result = if default_input == toneform || is_virtual_input(default_input) {
+            let result = if default_input == toneform || (is_virtual_input(default_input) && device_name(default_input, UID).as_deref() != Some(MIC_UID)) {
                 audio_devices(INPUT).first().ok_or_else(|| "No physical microphone found".to_string()).and_then(|device| set_default_input(device.id))
             } else { Ok(()) };
             let result = result.and_then(|()| system_audio::start(toneform, output_id)).map_err(|e| format!("Start EQ streams: {e}"))
@@ -375,18 +376,19 @@ impl ToneformApp {
         if self.mic_task.is_some() { return; }
         
         let Some(input) = self.inputs.get(self.selected_input).cloned() else { self.status = "No microphone found".into(); self.status_error = true; return; };
-        let Some(output) = self.outputs.iter().find(|d| d.id == self.selected_output).map(|d| d.id) else { self.status = "Choose an output device first".into(); self.status_error = true; return; };
+        let Some(output) = device_ids().into_iter().find(|id| device_name(*id, UID).as_deref() == Some(MIC_UID)) else { self.status = "Install the Toneform Microphone driver first".into(); self.status_error = true; return; };
+        let previous_input = property_u32(DEFAULT_INPUT);
         
         let key = self.key;
         let scale = if self.major { skato_core::ScaleKind::Major } else { skato_core::ScaleKind::NaturalMinor };
         let start = move || {
             system_audio::set_auto_tune(false);
             
-            let result = audio_devices(INPUT).into_iter().find(|d| d.name == input).ok_or_else(|| format!("Microphone disconnected: {input}")).and_then(|d| system_audio::start_mic(d.id, output, key, scale));
-            if let Err(error) = result { return Err(error); }
+            let result = audio_devices(INPUT).into_iter().find(|d| d.name == input).ok_or_else(|| format!("Microphone disconnected: {input}")).and_then(|d| system_audio::start_mic(d.id, output, key, scale)).and_then(|()| set_default_input(output));
+            if let Err(error) = result { system_audio::stop_mic(); return Err(error); }
             result
         };
-        self.run_audio_session(AudioTaskState::StartingMic, start, move || { system_audio::set_auto_tune(false); system_audio::stop_mic(); Ok(()) });
+        self.run_audio_session(AudioTaskState::StartingMic, start, move || { system_audio::set_auto_tune(false); system_audio::stop_mic(); if property_u32(DEFAULT_INPUT) == output { restore_default_input(previous_input) } else { Ok(()) } });
         self.status = "Starting microphone monitor…".into(); self.status_error = false;
     }
     fn toggle_rap(&mut self) {
@@ -406,18 +408,19 @@ impl ToneformApp {
         }
         if self.mic_task.is_some() { return; }
         let Some(input) = self.inputs.get(self.selected_input).cloned() else { self.status = "No microphone found".into(); self.status_error = true; return; };
-        let Some(output) = self.outputs.iter().find(|d| d.id == self.selected_output).map(|d| d.id) else { self.status = "Choose an output device first".into(); self.status_error = true; return; };
+        let Some(output) = device_ids().into_iter().find(|id| device_name(*id, UID).as_deref() == Some(MIC_UID)) else { self.status = "Install the Toneform Microphone driver first".into(); self.status_error = true; return; };
+        let previous_input = property_u32(DEFAULT_INPUT);
         let scale = if self.major { skato_core::ScaleKind::Major } else { skato_core::ScaleKind::NaturalMinor };
         let key = self.key;
         
         let start = move || {
             system_audio::set_auto_tune(true);
             
-            let result = audio_devices(INPUT).into_iter().find(|d| d.name == input).ok_or_else(|| format!("Microphone disconnected: {input}")).and_then(|d| system_audio::start_mic(d.id, output, key, scale));
-            if let Err(error) = result { system_audio::set_auto_tune(false); return Err(error); }
+            let result = audio_devices(INPUT).into_iter().find(|d| d.name == input).ok_or_else(|| format!("Microphone disconnected: {input}")).and_then(|d| system_audio::start_mic(d.id, output, key, scale)).and_then(|()| set_default_input(output));
+            if let Err(error) = result { system_audio::set_auto_tune(false); system_audio::stop_mic(); return Err(error); }
             result
         };
-        self.run_audio_session(AudioTaskState::StartingRap, start, move || { system_audio::set_auto_tune(false); system_audio::stop_mic(); Ok(()) });
+        self.run_audio_session(AudioTaskState::StartingRap, start, move || { system_audio::set_auto_tune(false); system_audio::stop_mic(); if property_u32(DEFAULT_INPUT) == output { restore_default_input(previous_input) } else { Ok(()) } });
         self.status = "Starting hard Auto-Tune…".into(); self.status_error = false;
     }
     fn set_auto_tune(&mut self, enabled: bool) {
@@ -472,7 +475,7 @@ impl ToneformApp {
             }
             (AudioTaskState::StartingMic, Ok(())) => {
                 if let Some(task) = slot { task.state = AudioTaskState::RunningMic; }
-                self.mic_on = true; self.status = "Microphone monitor is live · voice EQ is active".into(); self.status_error = false;
+                self.mic_on = true; self.status = "Toneform Microphone is live · voice EQ is active".into(); self.status_error = false;
             }
             (AudioTaskState::StartingRap, Ok(())) => {
                 if let Some(task) = slot { task.state = AudioTaskState::RunningRap; }
@@ -681,7 +684,7 @@ impl ToneformApp {
     fn microphone(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
             ui.label(RichText::new("Rap vocal auto-tune").size(20.0).strong().color(Color32::from_rgb(237, 246, 240)));
-            ui.label(RichText::new("Hard pitch correction in the selected key, rendered live to your headphones.").size(11.0).color(Color32::from_rgb(142, 160, 159)));
+            ui.label(RichText::new("Hard pitch correction in the selected key, sent live to Toneform Microphone.").size(11.0).color(Color32::from_rgb(142, 160, 159)));
             ui.add_space(18.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -720,7 +723,7 @@ impl ToneformApp {
             });
             ui.add_space(24.0);
             ui.horizontal_wrapped(|ui| {
-                let monitor = if self.mic_on { "STOP MIC MONITOR" } else { "START MIC MONITOR" };
+                let monitor = if self.mic_on { "STOP MIC PROCESSING" } else { "START MIC PROCESSING" };
                 if ui.add_enabled(!self.audio_controls_busy(), egui::Button::new(RichText::new(monitor).size(12.0).strong()).min_size(Vec2::new(190.0, 44.0))).clicked() { self.toggle_mic(); }
                 let on = ui.add_enabled(!self.audio_controls_busy() && !self.rap_on, egui::Button::new(RichText::new("AUTO-TUNE ON").size(11.0).strong().color(Color32::from_rgb(21, 38, 29))).fill(Color32::from_rgb(179, 229, 155)).stroke(Stroke::new(1.0, Color32::from_rgb(213, 246, 186))).min_size(Vec2::new(128.0, 44.0)));
                 if on.clicked() { self.set_auto_tune(true); }
@@ -729,7 +732,7 @@ impl ToneformApp {
             });
             ui.add_space(16.0);
             if self.mic_on || self.rap_on { signal_meter(ui, "MIC INPUT", system_audio::mic_input_level_dbfs()); }
-            if self.mic_on { signal_meter(ui, "MIC OUTPUT", system_audio::mic_output_level_dbfs()); }
+            if self.mic_on { signal_meter(ui, "VIRTUAL MIC OUTPUT", system_audio::mic_output_level_dbfs()); }
             ui.label(RichText::new("Auto-Tune switches independently; LOW / MID / HIGH voice EQ stays active either way").size(10.0).color(Color32::from_rgb(168, 189, 172)));
         });
         ui.add_space(15.0);
@@ -738,7 +741,7 @@ impl ToneformApp {
             ui.add_space(8.0);
             signal_path(ui, self.mic_on || self.rap_on);
             ui.add_space(12.0);
-            ui.label(RichText::new("AUTO-TUNE OFF keeps microphone monitoring and LOW / MID / HIGH voice EQ active. Use headphones to prevent feedback.").size(10.0).color(Color32::from_rgb(132, 153, 157)));
+            ui.label(RichText::new("AUTO-TUNE OFF keeps microphone monitoring and LOW / MID / HIGH voice EQ active. Select Toneform Microphone in your call app.").size(10.0).color(Color32::from_rgb(132, 153, 157)));
         });
     }
     fn status_bar(&self, ui: &mut egui::Ui) {
@@ -863,7 +866,7 @@ unsafe fn install_status_item() {
         let item = unsafe { send_id3(send_id0(class("NSMenuItem"), "alloc"), "initWithTitle:action:keyEquivalent:", ns_string(title), selector(action), ns_string("")) };
         unsafe { send_void_id(item, "setTarget:", delegate); send_void_id(menu, "addItem:", item); }
     }
-    let mut quick_items = vec![("EQ On", 1), ("EQ Off", 4), ("Auto-Tune On", 2), ("Auto-Tune Off", 5), ("Start Mic Monitor", 3), ("Stop Mic Monitor", 6)];
+    let mut quick_items = vec![("EQ On", 1), ("EQ Off", 4), ("Auto-Tune On", 2), ("Auto-Tune Off", 5), ("Start Mic Processing", 3), ("Stop Mic Processing", 6)];
     let preset_menu = unsafe { send_id1(send_id0(class("NSMenu"), "alloc"), "initWithTitle:", ns_string("EQ Presets")) };
     quick_items.extend(EQ_PRESETS.iter().enumerate().map(|(i, title)| (*title, 10 + i as isize)));
     for (title, tag) in quick_items {

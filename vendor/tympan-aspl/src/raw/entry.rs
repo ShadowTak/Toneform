@@ -54,7 +54,7 @@ static TONEFORM_READERS: [std::sync::atomic::AtomicU32; 64] =
 
 #[cfg(target_os = "macos")]
 fn is_toneform_device(object: &DriverObject) -> bool {
-    object.runtime().objects().spec().uid() == "com.toneform.audio.driver.device"
+    matches!(object.runtime().objects().spec().uid(), "com.toneform.audio.driver.device" | "com.toneform.audio.mic.device")
 }
 
 #[cfg(target_os = "macos")]
@@ -566,7 +566,7 @@ pub unsafe extern "C" fn do_io_operation(
     }
 
     #[cfg(target_os = "macos")]
-    if operation == IoOperation::READ_INPUT && is_toneform_device(&object) && !toneform_reader_registered(client_id) {
+    if operation == IoOperation::READ_INPUT && runtime.objects().spec().uid() == "com.toneform.audio.driver.device" && !toneform_reader_registered(client_id) {
         unsafe { out_samples(io_main_buffer, sample_count) }.fill(0.0);
         return OsStatus::OK.as_i32();
     }

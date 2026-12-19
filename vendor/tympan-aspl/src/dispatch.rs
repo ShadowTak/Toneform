@@ -347,7 +347,7 @@ fn device_property(
         S::DEVICE_IS_ALIVE => PropertyValue::U32(1),
         S::DEVICE_IS_RUNNING => PropertyValue::U32(u32::from(state.running)),
         S::DEVICE_CAN_BE_DEFAULT | S::DEVICE_CAN_BE_DEFAULT_SYSTEM => {
-            PropertyValue::U32(u32::from(spec.uid() != "com.toneform.audio.driver.device" || address.scope != crate::property::PropertyScope::INPUT))
+            PropertyValue::U32(u32::from((spec.uid() != "com.toneform.audio.driver.device" || address.scope != crate::property::PropertyScope::INPUT) && (spec.uid() != "com.toneform.audio.mic.device" || address.scope != crate::property::PropertyScope::OUTPUT)))
         },
         S::DEVICE_IS_HIDDEN => PropertyValue::U32(0),
         S::DEVICE_PREFERRED_STEREO_CHANNELS => PropertyValue::ObjectList(vec![

@@ -54,7 +54,7 @@ impl RapChain {
         self.envelope += (peak - self.envelope) * coefficient;
         let gain = if self.envelope > 0.24 { (0.24 + (self.envelope - 0.24) * 0.25) / self.envelope } else { 1.0 };
         for sample in &mut frame {
-            let amplified = *sample * gain * 1.45;
+            let amplified = *sample * gain * 0.9;
             *sample = amplified / (1.0 + amplified * amplified).sqrt();
         }
         frame
@@ -210,13 +210,13 @@ where
             for frame in 0..frames {
                 let source = (frame_start + frame) * channels;
                 left[frame] = data[source].to_sample::<f32>();
-                right[frame] = data.get(source + 1).copied().unwrap_or(data[source]).to_sample::<f32>();
+                right[frame] = if channels > 1 { data[source + 1].to_sample::<f32>() } else { left[frame] };
                 peak = peak.max(left[frame].abs()).max(right[frame].abs());
             }
             let auto_tune = AUTO_TUNE_ON.load(Ordering::Relaxed);
             if auto_tune { engine.process(&mut [&mut left[..frames], &mut right[..frames]], &[]); }
             for frame in 0..frames {
-                let input = [left[frame], right[frame]];
+                let input = [left[frame] * 0.65, right[frame] * 0.65];
                 let input = if auto_tune { chain.process(input) } else { input };
                 let tuned = tone.process_frame(input);
                 let _ = producer.try_push(tuned);
