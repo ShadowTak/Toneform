@@ -271,8 +271,6 @@ impl ToneformApp {
         let ctx = cc.egui_ctx.clone();
         std::thread::spawn(move || {
             let saved_settings = initial_settings;
-            let registered = unsafe { AudioObjectAddPropertyListener(SYSTEM, &address(DEVICES, GLOBAL), devices_changed, ptr::null_mut()) } == 0;
-            DEVICE_LISTENER.store(registered, Ordering::Release);
             let id = find_toneform().unwrap_or(0);
             let mut default_input = property_u32(DEFAULT_INPUT);
             if default_input == id || is_virtual_input(default_input) {
@@ -294,6 +292,10 @@ impl ToneformApp {
             let selected_input = inputs.iter().position(|name| name == &saved_settings.input_name).or_else(|| device_name(default_input, NAME).and_then(|name| inputs.iter().position(|input| input == &name))).unwrap_or(0);
             let output_uid = device_name(selected_output, UID).unwrap_or_else(|| saved_settings.output_uid.clone());
             let _ = sender.send((id, outputs, inputs, selected_output, selected_input, output_uid, restored_route));
+            ctx.request_repaint();
+            let registered = unsafe { AudioObjectAddPropertyListener(SYSTEM, &address(DEVICES, GLOBAL), devices_changed, ptr::null_mut()) } == 0;
+            DEVICE_LISTENER.store(registered, Ordering::Release);
+            DEVICES_CHANGED.store(true, Ordering::Release);
             ctx.request_repaint();
         });
         let output_uid = saved_settings.output_uid.clone();
