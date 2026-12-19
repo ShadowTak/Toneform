@@ -241,6 +241,9 @@ struct ToneformApp {
     gains: [f32; 10], mic_tone: [f32; 3], key: u8, major: bool, master: f32, eq_on: bool, mic_on: bool, rap_on: bool,
     page: Page, status: String, status_error: bool, refreshed: Instant, animate: f32,
     saved_settings: SavedSettings,
+    startup_eq: bool,
+    startup_mic: bool,
+    startup_at: Instant,
     output_uid: String,
     audio_task: Option<AudioTask>,
     mic_task: Option<AudioTask>,
@@ -272,7 +275,17 @@ impl ToneformApp {
         let mut app = Self { outputs, inputs, selected_output, selected_input, gains: saved_settings.gains.map(|v| v.clamp(-18.0, 18.0)), mic_tone: saved_settings.mic_tone.map(|v| v.clamp(-9.0, 9.0)), key: saved_settings.key.min(11), major: saved_settings.major, master: saved_settings.master.clamp(-24.0, 6.0),
             eq_on: false, mic_on: false, rap_on: false, page: if saved_settings.microphone_page { Page::Microphone } else { Page::Equalizer },
             status: if id == 0 { "Toneform audio driver not found".into() } else if restored_route { "Recovered direct audio output from the previous session".into() } else { "Ready · enable System EQ to process Mac audio".into() },
-            status_error: id == 0, refreshed: Instant::now(), animate: 0.0, output_uid: device_name(selected_output, UID).unwrap_or_default(), saved_settings, audio_task: None, mic_task: None, device_refresh: None };
+            status_error: id == 0, refreshed: Instant::now(), animate: 0.0, output_uid: device_name(selected_output, UID).unwrap_or_default(), saved_settings, startup_eq: true, startup_mic: true, startup_at: Instant::now(), audio_task: None, mic_task: None, device_refresh: None };
+        // Migrate the previous bass presets without changing custom curves.
+        for (old, new) in [
+            ([10., 12., 9., 4.], [5., 6., 4., 2.]),
+            ([18., 16., 12., 4.], [10., 9., 6., 2.]),
+            ([16., 12., 5., 0.], [8., 6., 3., 0.]),
+            ([8., 9., 5., -2.], [4., 5., 3., -2.]),
+            ([9., 10., 6., 1.], [5., 6., 4., 1.]),
+        ] {
+            if app.gains[..4] == old { app.gains[..4].copy_from_slice(&new); }
+        }
         app.publish_gains();
         app.publish_mic_tone();
         app.save_settings();
@@ -337,6 +350,7 @@ impl ToneformApp {
         }
     }
     fn toggle_eq(&mut self) {
+        self.startup_eq = false;
         if self.eq_on {
             self.eq_on = false;
             if let Some(task) = &mut self.audio_task { task.state = AudioTaskState::StoppingEq; let _ = task.stop.send(()); }
@@ -365,6 +379,7 @@ impl ToneformApp {
         self.status = "Starting the 10-band Rust EQ…".into(); self.status_error = false;
     }
     fn toggle_mic(&mut self) {
+        self.startup_mic = false;
         if self.mic_on {
             system_audio::mute_mic_monitor();
             system_audio::set_auto_tune(false);
@@ -392,6 +407,7 @@ impl ToneformApp {
         self.status = "Starting microphone monitor…".into(); self.status_error = false;
     }
     fn toggle_rap(&mut self) {
+        self.startup_mic = false;
         if self.rap_on {
             system_audio::set_auto_tune(false);
             self.rap_on = false;
@@ -498,12 +514,12 @@ impl ToneformApp {
             [3.0, 3.0, 1.0, -1.0, -1.0, 1.5, 4.0, 5.0, 3.5, 1.5],
             [4.0, 3.0, 1.0, -1.0, -0.5, 1.0, 2.5, 3.0, 2.0, 1.0],
             [2.5, 2.0, 1.0, 0.0, -0.5, 1.0, 2.0, 2.5, 2.0, 1.5],
-            [10., 12., 9., 4., 0., -2., -2., 0., 1., 2.],
-            [18., 16., 12., 4., -3., -4., -3., -1., 0., 1.],
-            [16., 12., 5., 0., -2., -2., 0., 0., 0., 0.],
+            [5., 6., 4., 2., 0., -2., -2., 0., 1., 2.],
+            [10., 9., 6., 2., -3., -4., -3., -1., 0., 1.],
+            [8., 6., 3., 0., -2., -2., 0., 0., 0., 0.],
             [0.; 10],
-            [8., 9., 5., -2., -3., 0., 3., 5., 5., 3.],
-            [9., 10., 6., 1., -2., 0., 2., 2., 1., 0.],
+            [4., 5., 3., -2., -3., 0., 3., 5., 5., 3.],
+            [5., 6., 4., 1., -2., 0., 2., 2., 1., 0.],
             [-5., -3., -1., 1., 3., 5., 5., 2., 0., -2.],
             [3., 4., 3., 1., 0., 1., 3., 4., 4., 3.],
             [2., 2., 0., -1., -2., -1., 0., 1., 3., 4.],
@@ -522,6 +538,21 @@ impl eframe::App for ToneformApp {
         let ctx = ui.ctx().clone();
         self.poll_audio_task();
         self.poll_device_refresh();
+        if self.startup_eq || self.startup_mic {
+            let permission = mic_permission_status();
+            if permission == 1 || permission == 2 || self.startup_at.elapsed() > Duration::from_secs(30) {
+                self.startup_eq = false;
+                self.startup_mic = false;
+            } else if permission == 3 && !self.audio_controls_busy() && self.startup_at.elapsed() > Duration::from_millis(500) {
+                if self.startup_eq && self.selected_output != 0 && find_toneform().is_ok() {
+                    self.startup_eq = false;
+                    if !self.eq_on { self.toggle_eq(); }
+                } else if self.startup_mic && !self.inputs.is_empty() && device_ids().into_iter().any(|id| device_name(id, UID).as_deref() == Some(MIC_UID)) {
+                    self.startup_mic = false;
+                    if !self.mic_on { self.toggle_mic(); }
+                }
+            }
+        }
         if !self.audio_controls_busy() {
             let action = MENU_ACTIONS.lock().ok().and_then(|mut actions| if actions.is_empty() { None } else { Some(actions.remove(0)) });
             if let Some(action) = action {
@@ -822,6 +853,32 @@ unsafe extern "C" fn quick_menu(_this: Id, _cmd: Sel, sender: Id) {
 unsafe extern "C" {
     static AVMediaTypeAudio: Id;
 }
+fn mic_permission_status() -> isize {
+    unsafe {
+        let capture = class("AVCaptureDevice");
+        if capture.is_null() { return 2; }
+        let status: unsafe extern "C" fn(Id, Sel, Id) -> isize = transmute(objc_msgSend as *const ());
+        status(capture, selector("authorizationStatusForMediaType:"), AVMediaTypeAudio)
+    }
+}
+
+#[link(name = "ServiceManagement", kind = "framework")]
+unsafe extern "C" {}
+fn register_login_item() {
+    unsafe {
+        let cls = class("SMAppService");
+        if cls.is_null() { return; }
+        let service = send_id0(cls, "mainAppService");
+        if service.is_null() { return; }
+        let status: unsafe extern "C" fn(Id, Sel) -> isize = transmute(objc_msgSend as *const ());
+        if status(service, selector("status")) == 0 {
+            let register: unsafe extern "C" fn(Id, Sel, *mut Id) -> objc2::runtime::Bool = transmute(objc_msgSend as *const ());
+            let mut error = ptr::null_mut();
+            let _ = register(service, selector("registerAndReturnError:"), &mut error);
+        }
+    }
+}
+
 fn request_mic_permission() {
     unsafe {
         let capture = class("AVCaptureDevice");
@@ -898,6 +955,7 @@ pub fn run() {
         let app = ToneformApp::new(cc);
         let _ = GUI_CONTEXT.set(cc.egui_ctx.clone());
         request_mic_permission();
+        register_login_item();
         Ok(Box::new(app))
     })) { eprintln!("Toneform failed to open: {error}"); }
 }
