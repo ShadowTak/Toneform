@@ -358,12 +358,17 @@ pub unsafe extern "C" fn start_io(
         return OsStatus::BAD_OBJECT.as_i32();
     };
     let runtime = object.runtime();
+    let mut state = runtime.state();
+    if state.io_clients > 0 {
+        state.io_clients = state.io_clients.saturating_add(1);
+        return OsStatus::OK.as_i32();
+    }
     let status = guard(|| OsStatus::from(runtime.driver().start_io()));
     if status.is_ok() {
-        runtime.state().running = true;
-        // Anchor the zero-timestamp clock at the moment IO starts,
-        // so `GetZeroTimeStamp` reports a timeline rooted here.
+        runtime.ring().clear();
         runtime.clock().start(platform::host_time_now());
+        state.running = true;
+        state.io_clients = 1;
     }
     status.as_i32()
 }
@@ -385,9 +390,16 @@ pub unsafe extern "C" fn stop_io(
         return OsStatus::BAD_OBJECT.as_i32();
     };
     let runtime = object.runtime();
+    let mut state = runtime.state();
+    if state.io_clients > 1 {
+        state.io_clients -= 1;
+        return OsStatus::OK.as_i32();
+    }
+    if state.io_clients == 0 { return OsStatus::ILLEGAL_OPERATION.as_i32(); }
     let status = guard(|| OsStatus::from(runtime.driver().stop_io()));
     if status.is_ok() {
-        runtime.state().running = false;
+        state.io_clients = 0;
+        state.running = false;
         runtime.clock().stop();
     }
     status.as_i32()
@@ -1497,6 +1509,13 @@ mod tests {
         unsafe {
             initialize(fixture.driver_ref, core::ptr::null_mut());
             assert_eq!(start_io(fixture.driver_ref, 2, 0), OsStatus::OK.as_i32());
+        }
+        assert!(object.runtime().clock().is_running());
+        assert_eq!(object.runtime().clock().seed(), 1);
+        // Starting another playback client must keep the same clock anchor.
+        unsafe {
+            assert_eq!(start_io(fixture.driver_ref, 2, 1), OsStatus::OK.as_i32());
+            assert_eq!(stop_io(fixture.driver_ref, 2, 1), OsStatus::OK.as_i32());
         }
         assert!(object.runtime().clock().is_running());
         assert_eq!(object.runtime().clock().seed(), 1);

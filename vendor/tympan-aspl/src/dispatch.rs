@@ -74,6 +74,8 @@ pub struct DeviceState {
     /// `true` once the HAL has started the device's IO (`StartIO`),
     /// `false` before that and after `StopIO`.
     pub running: bool,
+    /// Number of active HAL IO clients sharing the device clock.
+    pub io_clients: u32,
     /// Output volume scalar exposed by the optional master control.
     pub output_volume: f32,
     /// Output mute exposed by the optional master control.
@@ -93,6 +95,7 @@ impl DeviceState {
         Self {
             sample_rate: spec.sample_rate(),
             running: false,
+            io_clients: 0,
             output_volume: 1.0,
             output_muted: false,
             input_stream_active: true,
