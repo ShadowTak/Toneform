@@ -156,10 +156,48 @@ where
     T: Sample + SizedSample + FromSample<f32> + Send + 'static,
 {
     let mut consumer = consumer;
+    let system_eq = std::ptr::eq(meter, &OUTPUT_PEAK);
+    let target = (config.sample_rate.0 as usize * 60 / 1000).max(512);
+    let mut primed = false;
+    let mut phase = 0.0f32;
+    let mut previous = [0.0; 2];
+    let mut next = [0.0; 2];
+    let mut last = [0.0; 2];
+    let mut speed = 1.0f32;
     device.build_output_stream(config, move |data: &mut [T], _| {
         let mut peak = 0.0f32;
+        if system_eq {
+            let queued = consumer.occupied_len();
+            if !primed && queued >= target + 2 {
+                previous = consumer.try_pop().unwrap_or_default();
+                next = consumer.try_pop().unwrap_or_default();
+                phase = 0.0;
+                primed = true;
+            }
+            // Independent hardware clocks slowly drift even at the same nominal rate.
+            let error = (queued as f32 - target as f32) / target as f32;
+            let requested = 1.0 + (error * 0.005).clamp(-0.01, 0.01);
+            speed += (requested - speed) * 0.05;
+        }
         for frame in data.chunks_mut(channels) {
-            let [left, right] = consumer.try_pop().unwrap_or([0.0; 2]);
+            let [left, right] = if !system_eq {
+                consumer.try_pop().unwrap_or_default()
+            } else if primed {
+                let result = [previous[0] + (next[0] - previous[0]) * phase,
+                              previous[1] + (next[1] - previous[1]) * phase];
+                phase += speed;
+                while phase >= 1.0 {
+                    phase -= 1.0;
+                    previous = next;
+                    if let Some(sample) = consumer.try_pop() { next = sample; }
+                    else { primed = false; break; }
+                }
+                last = result;
+                result
+            } else {
+                last = [last[0] * 0.985, last[1] * 0.985];
+                last
+            };
             let (left, right) = if std::ptr::eq(meter, &MIC_OUTPUT_PEAK) && !MIC_MONITOR_ON.load(Ordering::Acquire) { (0.0, 0.0) } else { (left, right) };
             if frame.len() == 1 { frame[0] = ((left + right) * 0.5).to_sample::<T>(); }
             else { frame[0] = left.to_sample::<T>(); frame[1] = right.to_sample::<T>(); }
@@ -273,7 +311,7 @@ pub fn start(input_id: u32, output_id: u32) -> Result<(), String> {
     let output_channels = output_config.channels as usize;
     let input_rate = input_config.sample_rate.0;
     let output_rate = output_config.sample_rate.0;
-    let (producer, consumer) = HeapRb::<[f32; 2]>::new(4096).split();
+    let (producer, consumer) = HeapRb::<[f32; 2]>::new((input_rate as usize / 4).max(8192)).split();
     let mut eq = Equalizer::new(input_rate as f32);
 
     let input_stream = build_input_for_format(input_format, &input, &input_config, input_channels, producer, move |frame| eq.process_frame(frame))
