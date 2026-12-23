@@ -7,8 +7,8 @@
   <key>CFBundleName</key><string>Toneform</string>
   <key>CFBundleIconFile</key><string>Toneform.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.5.7</string>
-  <key>CFBundleVersion</key><string>15</string>
+  <key>CFBundleShortVersionString</key><string>0.5.8</string>
+  <key>CFBundleVersion</key><string>16</string>
   <key>NSMicrophoneUsageDescription</key><string>Toneform ปรับแต่งและมอนิเตอร์เสียงไมโครโฟนภายในเครื่อง</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>

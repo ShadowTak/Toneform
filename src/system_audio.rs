@@ -157,13 +157,14 @@ where
 {
     let mut consumer = consumer;
     let system_eq = std::ptr::eq(meter, &OUTPUT_PEAK);
-    let target = (config.sample_rate.0 as usize * 60 / 1000).max(512);
+    let target = (config.sample_rate.0 as usize * 90 / 1000).max(512);
     let mut primed = false;
     let mut phase = 0.0f32;
     let mut previous = [0.0; 2];
     let mut next = [0.0; 2];
     let mut last = [0.0; 2];
     let mut speed = 1.0f32;
+    let mut fade_in = 0.0f32;
     device.build_output_stream(config, move |data: &mut [T], _| {
         let mut peak = 0.0f32;
         if system_eq {
@@ -172,6 +173,7 @@ where
                 previous = consumer.try_pop().unwrap_or_default();
                 next = consumer.try_pop().unwrap_or_default();
                 phase = 0.0;
+                fade_in = 0.0;
                 primed = true;
             }
             // Independent hardware clocks slowly drift even at the same nominal rate.
@@ -192,8 +194,9 @@ where
                     if let Some(sample) = consumer.try_pop() { next = sample; }
                     else { primed = false; break; }
                 }
-                last = result;
-                result
+                fade_in = (fade_in + 0.005).min(1.0);
+                last = [result[0] * fade_in, result[1] * fade_in];
+                last
             } else {
                 last = [last[0] * 0.985, last[1] * 0.985];
                 last

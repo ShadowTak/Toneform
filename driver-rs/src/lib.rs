@@ -5,7 +5,7 @@ struct Toneform;
 impl Driver for Toneform {
     const NAME: &'static str = "Toneform";
     const MANUFACTURER: &'static str = "Toneform Audio";
-    const VERSION: &'static str = "1.0.3";
+    const VERSION: &'static str = "1.0.4";
 
     fn new() -> Self {
         Self
@@ -22,7 +22,8 @@ impl Driver for Toneform {
         .with_input(StreamSpec::input(format))
         .with_output(StreamSpec::output(format))
         .with_output_volume_control()
-        .with_input_delay_frames(512)
+        // Leave enough history for asynchronous HAL input/output cycles.
+        .with_input_delay_frames(2048)
     }
 
     fn process_io(&mut self, _rt: &RealtimeContext, buffer: &mut IoBuffer<'_>) {
