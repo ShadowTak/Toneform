@@ -304,7 +304,7 @@ impl ToneformApp {
         let mut app = Self { outputs: Vec::new(), inputs: Vec::new(), selected_output: 0, selected_input: 0, gains: saved_settings.gains.map(|v| v.clamp(-18.0, 18.0)), mic_tone: saved_settings.mic_tone.map(|v| v.clamp(-9.0, 9.0)), key: saved_settings.key.min(11), major: saved_settings.major, master: saved_settings.master.clamp(-24.0, 6.0),
             eq_on: false, mic_on: false, rap_on: false, page: if saved_settings.microphone_page { Page::Microphone } else { Page::Equalizer },
             status: "Detecting audio devices…".into(),
-            status_error: false, refreshed: Instant::now(), animate: 0.0, output_uid, high_detail: saved_settings.high_detail, virtual_surround: saved_settings.virtual_surround, saved_settings, startup_eq: true, startup_mic: true, startup_at: Instant::now(), audio_task: None, mic_task: None, device_refresh: None, restart_eq: false, restart_mic: false, startup_devices: Some(startup_devices) };
+            status_error: false, refreshed: Instant::now(), animate: 0.0, output_uid, high_detail: saved_settings.high_detail, virtual_surround: saved_settings.virtual_surround, saved_settings, startup_eq: false, startup_mic: false, startup_at: Instant::now(), audio_task: None, mic_task: None, device_refresh: None, restart_eq: false, restart_mic: false, startup_devices: Some(startup_devices) };
         // Migrate the previous bass presets without changing custom curves.
         for (old, new) in [
             ([10., 12., 9., 4.], [5., 6., 4., 2.]),
@@ -614,6 +614,9 @@ impl eframe::App for ToneformApp {
             }
         }
         self.poll_audio_task();
+        if self.eq_on && !self.audio_controls_busy() && system_audio::interrupted() {
+            self.toggle_eq();
+        }
         if !self.audio_controls_busy() {
             if self.restart_eq { self.restart_eq = false; self.eq_on = false; self.toggle_eq(); }
             if self.restart_mic { self.restart_mic = false; self.mic_on = false; self.toggle_mic(); }

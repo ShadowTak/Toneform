@@ -8,6 +8,12 @@ use skato_engine::Engine;
 
 use crate::dsp::{Equalizer, VoiceTone};
 
+static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn interrupted() -> bool {
+    INTERRUPTED.swap(false, Ordering::AcqRel)
+}
+
 struct RunningAudio { _input: Stream, _output: Stream }
 thread_local! { static RUNNING: RefCell<Option<RunningAudio>> = const { RefCell::new(None) }; }
 static OUTPUT_PEAK: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
@@ -133,6 +139,12 @@ where
     f32: FromSample<T>,
 {
     let mut producer = producer;
+    let mut previous_silent = true;
+    let mut transitions = 0;
+    let mut frames = 0;
+    let mut blocks = 0;
+    let rate = config.sample_rate.0 as usize;
+    INTERRUPTED.store(false, Ordering::Release);
     device.build_input_stream(config, move |data: &[T], _| {
         let mut peak = 0.0f32;
         for frame in data.chunks_exact(channels) {
@@ -140,6 +152,21 @@ where
             let right = frame.get(1).copied().unwrap_or(frame[0]).to_sample::<f32>();
             peak = peak.max(left.abs()).max(right.abs());
             let _ = producer.try_push(process([left, right]));
+        }
+        // Repeated whole silent callbacks mixed with active audio indicate
+        // interrupted loopback. Long pauses alone should never bypass EQ.
+        let silent = peak == 0.0;
+        transitions += usize::from(silent != previous_silent);
+        previous_silent = silent;
+        blocks += 1;
+        frames += data.len() / channels;
+        if frames >= rate {
+            if transitions >= 20 && transitions * 4 >= blocks {
+                INTERRUPTED.store(true, Ordering::Release);
+            }
+            frames = 0;
+            transitions = 0;
+            blocks = 0;
         }
         publish_input_peak(peak, &INPUT_PEAK);
     }, |error| eprintln!("Toneform input: {error}"), None).map_err(|e| e.to_string())
