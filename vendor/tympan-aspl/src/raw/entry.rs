@@ -433,10 +433,10 @@ pub unsafe extern "C" fn get_zero_time_stamp(
         return OsStatus::BAD_OBJECT.as_i32();
     };
     let runtime = object.runtime();
-    // The zero-timestamp period is the device's nominal sample rate
-    // worth of frames — a one-second ring (see `dispatch`).
-    let period_frames = runtime.objects().spec().sample_rate();
-    let sample_rate = runtime.state().sample_rate;
+    // Both Toneform devices are fixed-rate. Avoid the property mutex on the IO thread.
+    let spec = runtime.objects().spec();
+    let period_frames = f64::from(dispatch::zero_timestamp_period(spec));
+    let sample_rate = spec.sample_rate();
     let host_ticks_per_period = platform::host_ticks_per_period(period_frames, sample_rate);
     let now = platform::host_time_now();
 

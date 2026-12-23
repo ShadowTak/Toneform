@@ -281,14 +281,9 @@ fn read_u32(data: &[u8]) -> Result<u32, OsStatus> {
     Ok(u32::from_ne_bytes(bytes))
 }
 
-/// Number of frames between the device's zero timestamps —
-/// `kAudioDevicePropertyZeroTimeStampPeriod`.
-///
-/// The framework models a virtual device with a one-second ring
-/// buffer, so the period is the nominal sample rate rounded to a
-/// whole number of frames.
-fn zero_timestamp_period(spec: &crate::device::DeviceSpec) -> u32 {
-    spec.sample_rate() as u32
+/// Keep HAL clock updates independent of the size of the history ring.
+pub(crate) fn zero_timestamp_period(spec: &crate::device::DeviceSpec) -> u32 {
+    if spec.input_delay_frames() > 0 { 1024 } else { spec.sample_rate() as u32 }
 }
 
 fn plugin_property(
@@ -365,9 +360,11 @@ fn device_property(
         S::DEVICE_AVAILABLE_SAMPLE_RATES => {
             PropertyValue::RangeList(vec![ValueRange::point(spec.sample_rate())])
         }
-        // A purely virtual device introduces no presentation
-        // latency and needs no safety offset.
-        S::DEVICE_LATENCY | S::DEVICE_SAFETY_OFFSET => PropertyValue::U32(0),
+        S::DEVICE_LATENCY if address.scope == crate::property::PropertyScope::INPUT =>
+            PropertyValue::U32(spec.input_delay_frames()),
+        S::DEVICE_LATENCY => PropertyValue::U32(0),
+        // Allow one extra callback for the remote HAL service.
+        S::DEVICE_SAFETY_OFFSET => PropertyValue::U32(spec.input_delay_frames().min(512)),
         S::DEVICE_ZERO_TIMESTAMP_PERIOD => PropertyValue::U32(zero_timestamp_period(spec)),
         _ => return Err(OsStatus::UNKNOWN_PROPERTY),
     })

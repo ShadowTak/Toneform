@@ -8,6 +8,10 @@ use skato_engine::Engine;
 
 use crate::dsp::{Equalizer, VoiceTone};
 
+static LAST_TRANSITIONS: AtomicU32 = AtomicU32::new(0);
+
+pub fn transitions() -> u32 { LAST_TRANSITIONS.swap(0, Ordering::Relaxed) }
+
 static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn interrupted() -> bool {
@@ -161,6 +165,7 @@ where
         blocks += 1;
         frames += data.len() / channels;
         if frames >= rate {
+            LAST_TRANSITIONS.store(transitions as u32, Ordering::Relaxed);
             if transitions >= 20 && transitions * 4 >= blocks {
                 INTERRUPTED.store(true, Ordering::Release);
             }
@@ -184,7 +189,9 @@ where
 {
     let mut consumer = consumer;
     let system_eq = std::ptr::eq(meter, &OUTPUT_PEAK);
-    let target = (config.sample_rate.0 as usize * 90 / 1000).max(512);
+    // USB capture and virtual playback have separate clocks too.
+    let reserve_ms = if system_eq { 90 } else { 32 };
+    let reserve = config.sample_rate.0 as usize * reserve_ms / 1000;
     let mut primed = false;
     let mut phase = 0.0f32;
     let mut previous = [0.0; 2];
@@ -194,7 +201,8 @@ where
     let mut fade_in = 0.0f32;
     device.build_output_stream(config, move |data: &mut [T], _| {
         let mut peak = 0.0f32;
-        if system_eq {
+        {
+            let target = reserve.max(2 * (data.len() / channels)).min(consumer.capacity().get() / 2);
             let queued = consumer.occupied_len();
             if !primed && queued >= target + 2 {
                 previous = consumer.try_pop().unwrap_or_default();
@@ -209,9 +217,7 @@ where
             speed += (requested - speed) * 0.05;
         }
         for frame in data.chunks_mut(channels) {
-            let [left, right] = if !system_eq {
-                consumer.try_pop().unwrap_or_default()
-            } else if primed {
+            let [left, right] = if primed {
                 let result = [previous[0] + (next[0] - previous[0]) * phase,
                               previous[1] + (next[1] - previous[1]) * phase];
                 phase += speed;
@@ -395,7 +401,7 @@ pub fn start_mic(input_id: u32, output_id: u32, key: u8, scale: ScaleKind) -> Re
         studio_ms: 40.0,
     });
     engine.set_settings(&rap_settings(key, scale));
-    let (producer, consumer) = HeapRb::<[f32; 2]>::new(4096).split();
+    let (producer, consumer) = HeapRb::<[f32; 2]>::new((input_rate as usize / 4).max(8192)).split();
     let tone = VoiceTone::new(input_rate as f32);
     let input_stream = build_rap_input_for_format(input_format, &input, &input_config, input_channels, producer, engine, RapChain::new(input_rate as f32), tone)
         .map_err(|e| format!("เปิดไมค์ไม่ได้: {e}"))?;
